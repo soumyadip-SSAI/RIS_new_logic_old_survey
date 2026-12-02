@@ -1,0 +1,32 @@
+# Data (large CSVs, status table snapshots): not committed
+input_data/
+output_data/
+
+# Secrets: every .env is ignored except the root .env (run settings + DB keys committed EMPTY; values only on the server)
+.env
+!/.env
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+
+# Editors
+.vscode/
+.idea/
+code_db_id(wfm)/
+
+# db_push dry-run previews
+db_push/dry_run_output/
+
+# run logs (copied to s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/logs/)
+logs/
+
+# Local files: not committed
+data/
+linux_output.txt
