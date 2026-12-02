@@ -115,12 +115,11 @@ DROP_ROWS_WITHOUT_IDS = env_bool("DROP_ROWS_WITHOUT_IDS", True)
 # 'Validation in Progress'; wfm_survey_schedule is then read from DB_TABLES_DIR), False = leave it empty. Set in .env.
 SURVEY_ID_FALLBACK = env_bool("SURVEY_ID_FALLBACK", True)
 # Old surveys without a survey_id in the DB (survey_data_map / wfm_survey_schedule). Set in .env.
-#   True  = `ris-kpi run` keeps their rows with an empty survey_id (upc_id / survey_source_id still required), and
-#           `ris-kpi sync-db-ids` gives them the dummy '<UPC>_P<phase>_C<cycle>_<12 hex>' (e.g.
-#           N_03008_04005_HR_P3_C1_fd977d935d99; the same text on every run, common/db_ids.survey_id_placeholder)
-#           before matching the DB rows, so the push inserts them once and updates them afterwards
-#   False = no dummy: rows without survey_id follow DROP_ROWS_WITHOUT_IDS
-SURVEY_ID_PLACEHOLDER = env_bool("SURVEY_ID_PLACEHOLDER", False)
+#   True  = `ris-kpi run` keeps their rows with an empty survey_id (upc_id / survey_source_id still required); the
+#           push writes it as NULL (the DB column is a uuid with a foreign key to wfm_survey_schedule: no dummy id).
+#           sync-db-ids matches an empty survey_id with the DB's NULL, so a later push updates those rows
+#   False = rows without survey_id follow DROP_ROWS_WITHOUT_IDS
+KEEP_ROWS_WITHOUT_SURVEY_ID = env_bool("KEEP_ROWS_WITHOUT_SURVEY_ID", False)
 # Set at run time from the settings above (list of {"Zone", "Phase", "Cycle", "UPC"}); None = not resolved yet
 SILVER_SCOPE = None
 

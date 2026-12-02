@@ -16,10 +16,9 @@ status is needed to make a ris_view row unique (an open and a close row per defe
 separate the Good / Fair / Poor rows of ris_trends (an empty category matches an empty category). A key that is still shared by several rows (in run_data or in
 kpi_data) is ambiguous and is left unchanged (logged).
 
-Dummy survey_id (SURVEY_ID_PLACEHOLDER=True, old surveys without a survey_id in the DB): before the match, a row
-with an empty survey_id gets '<UPC>_P<phase>_C<cycle>_<12 hex>' from its upc / phase / cycle (e.g.
-N_03008_04005_HR_P3_C1_fd977d935d99; always the same for a survey), so a survey pushed earlier with its dummy id
-matches its DB rows and is updated, not inserted again. The file is saved when a dummy id was given.
+Old surveys without a survey_id (KEEP_ROWS_WITHOUT_SURVEY_ID=True): survey_id stays empty (NULL in the DB). An empty
+key value matches an empty one, so such a row still finds its DB row (pushed earlier with survey_id NULL) on the
+other key columns.
 
 Both the Latest/ file and the newest dated copy (the one the next `ris-kpi run` reads) are synced, each on its own
 rows, so the DB ids are carried into the next run. Older dated copies are history and are not touched.
@@ -37,9 +36,7 @@ import pandas as pd
 
 from ris_kpi import config
 from ris_kpi.common import s3, storage
-from ris_kpi.common.db_ids import fill_survey_id_placeholders
 from ris_kpi.common.io import exists
-from ris_kpi.common.keys import to_str_id, upc_slash
 from ris_kpi.common.db_tables import find_db_table, read_db_table
 from ris_kpi.config import RisTrends, RisView
 
@@ -141,24 +138,6 @@ def log_report(label, r, survey_cols):
                  .to_string(index=False))
 
 
-def add_dummy_survey_ids(run_data, label, enabled=None):
-    """(run_data with the dummy survey_id on rows without one, number of rows filled) - SURVEY_ID_PLACEHOLDER."""
-    enabled = config.SURVEY_ID_PLACEHOLDER if enabled is None else enabled
-    if not enabled or "survey_id" not in run_data.columns or run_data.empty:
-        return run_data, 0
-    empty = run_data["survey_id"].isna() | (run_data["survey_id"].astype("string").str.strip() == "")
-    if not empty.any():
-        return run_data, 0
-    missing = [c for c in ("upc", "phase", "cycle") if c not in run_data.columns]
-    if missing:
-        raise KeyError(f"{label}: {int(empty.sum())} rows without survey_id, but no {missing} column for the dummy id")
-    df = run_data.assign(_upc=upc_slash(run_data["upc"]), _phase=to_str_id(run_data["phase"]),
-                         _cycle=to_str_id(run_data["cycle"]))
-    df = fill_survey_id_placeholders(df, True).drop(columns=["_upc", "_phase", "_cycle"])
-    log.info("%s: dummy survey_id given to %s rows (SURVEY_ID_PLACEHOLDER)", label, f"{int(empty.sum()):,}")
-    return df, int(empty.sum())
-
-
 def run_data_locations(root, name):
     """<root>/Latest/<name>.csv and the newest dated <root>/year=/month=/day=/<name>.csv (those that exist)."""
     locations = [storage.latest_location(root, name)]
@@ -175,13 +154,11 @@ def sync_location(name, location, kpi_data, key, dry_run):
         log.warning("%s: no rows in %s — nothing to do", name, location)
         return None
     log.info("%s: run_data %s (%s rows)", name, location, f"{len(run_data):,}")
-    run_data, dummies = add_dummy_survey_ids(run_data, name)
     out, report = copy_db_ids(run_data, kpi_data, key, name)
-    report["dummy_survey_ids"] = dummies
     log_report(name, report, ["upc_id", "survey_id", "defect_detected_on"])
     if dry_run:
         log.info("%s: DRY RUN — %s not saved", name, location)
-    elif report["changed"] == 0 and not dummies:
+    elif report["changed"] == 0:
         log.info("%s: ids already match the DB — %s not saved", name, location)
     else:
         write_text(out, location)

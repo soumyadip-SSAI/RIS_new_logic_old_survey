@@ -144,7 +144,7 @@ Run settings live in `.env` in the repository root.
 | `RIS_KPI_STORAGE` | `s3` | `s3`: read and write S3 (EC2). `local`: `input_data/` and `output_data/` in the repository |
 | `CONSIDER_UPC_LIST` | `True` | `True`: only the surveys in `UPC_LIST_FILE`. `False`: every silver folder |
 | `UPC_LIST_FILE` | `upc_to_run.csv` | survey list (`upc`, `phase`, `cycle`, `zone`), relative to the repository root or absolute |
-| `SURVEY_ID_PLACEHOLDER` | `True` in `.env` | `True`: rows without `survey_id` are kept by the run and get the dummy `survey_id` in `sync-db-ids` (see [DB ids](#db-ids-of-existing-rows-ris-kpi-sync-db-ids)). `False`: no dummy, `DROP_ROWS_WITHOUT_IDS` applies |
+| `KEEP_ROWS_WITHOUT_SURVEY_ID` | `True` in `.env` | `True`: rows without `survey_id` are kept with it empty and pushed as NULL (see [DB ids](#db-ids-of-existing-rows-ris-kpi-sync-db-ids)). `False`: `DROP_ROWS_WITHOUT_IDS` applies |
 | `DROP_ROWS_WITHOUT_IDS` | `True` | `ris_view_data` and `ris_trends_data` rows with an empty `upc_id`, `survey_id` or `survey_source_id`. `True`: dropped. `False`: kept with the empty ids. Logged either way |
 | `S3_DB_TABLES_DIR` | the current DB export folder | input: DB tables (`dlm_defect_case`, `udm_defect_reference`, `master_upc_project`, ...) |
 | `S3_SILVER_INPUT_DIR` | `s3://dhms-new-stgae/DHMS/NSV/Silver` | input: silver tables, `Zone=/Phase=/Cycle=/UPC=` folders |
@@ -285,11 +285,10 @@ Run it by hand after every `ris-kpi run`. It compares two sets of tables:
 
 A run_data row whose key matches a kpi_data row takes that row's `id` and `created_at`.
 
-**Dummy `survey_id` for old surveys** (`SURVEY_ID_PLACEHOLDER=True`):
+**Old surveys without a `survey_id`** (`KEEP_ROWS_WITHOUT_SURVEY_ID=True`):
 - `ris-kpi run` keeps the rows of a survey with no `survey_id` in the DB (`survey_data_map` / `wfm_survey_schedule`), with `survey_id` empty. Rows without `upc_id` or `survey_source_id` are still dropped.
-- `ris-kpi sync-db-ids` first gives those rows a dummy `survey_id` made from `upc` + `phase` + `cycle`: `<UPC with _>_P<phase>_C<cycle>_<12 hex>`, for example `N_03008_04005_HR_P3_C1_fd977d935d99`. The same survey always gets the same text.
-- Only then are the keys matched. The first push inserts these rows; after that the DB has them under the dummy id, so the next sync finds them and the push updates them instead of inserting them again.
-- The log names the rows that got a dummy id. The file is saved when a dummy id was given, even if no DB id changed.
+- The push writes the empty `survey_id` as NULL. A dummy id is not possible: in the DB `survey_id` is a `uuid` with a foreign key to `wfm_survey_schedule`.
+- `sync-db-ids` matches an empty `survey_id` with the DB's NULL, so after the first push these rows are found again on the other key columns and later pushes update them.
 
 Two copies of each table are synced, each on its own rows, and overwritten in place with the same names:
 - **`Latest/`:** the copy that `db_push` reads.

@@ -84,13 +84,13 @@ def add_db_ids(df, db_tables, survey_id_fallback=False):
 
 def drop_rows_without_ids(df, drop=True):
     """Rows with an empty upc_id / survey_id / survey_source_id: dropped (drop=True) or kept (drop=False); logged
-    either way. SURVEY_ID_PLACEHOLDER: an empty survey_id alone keeps the row (sync-db-ids gives it the dummy id)."""
-    required = [c for c in REQUIRED_IDS if not (c == "survey_id" and config.SURVEY_ID_PLACEHOLDER)]
+    either way. KEEP_ROWS_WITHOUT_SURVEY_ID: an empty survey_id alone keeps the row (pushed as NULL)."""
+    required = [c for c in REQUIRED_IDS if not (c == "survey_id" and config.KEEP_ROWS_WITHOUT_SURVEY_ID)]
     if len(required) < len(REQUIRED_IDS):
         no_survey = df["survey_id"].isna() & df[required].notna().all(axis=1)
         if no_survey.any():
-            log.warning("Kept %s / %s rows without survey_id (SURVEY_ID_PLACEHOLDER: `ris-kpi sync-db-ids` gives "
-                        "them the dummy survey_id):\n%s", int(no_survey.sum()), len(df),
+            log.warning("Kept %s / %s rows without survey_id (KEEP_ROWS_WITHOUT_SURVEY_ID: survey_id stays "
+                        "empty, pushed as NULL):\n%s", int(no_survey.sum()), len(df),
                         df.loc[no_survey, SURVEY_KEYS].drop_duplicates().to_string(index=False))
     missing = df[required].isna().any(axis=1)
     if missing.any():
