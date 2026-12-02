@@ -97,7 +97,7 @@ s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/
 
 ## Running on the EC2 instance (SSM console)
 
-Needs Python 3.10 or newer.
+Needs Python 3.9 or newer (tested on 3.11; on 3.9 run `pytest -q` once on the server first).
 
 ```bash
 sudo su
