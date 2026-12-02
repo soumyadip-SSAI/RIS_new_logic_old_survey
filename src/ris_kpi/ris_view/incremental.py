@@ -1,6 +1,6 @@
 """New / existing surveys and the two ways a step changes its saved table (ris_view/pipeline.py picks the scenario).
 
-A survey is one upc + phase + cycle + detected_on combination. The surveys in latest/ris_view_data.csv
+A survey is one upc + phase + cycle + detected_on combination. The surveys in the saved ris_view_data.csv
 (RisView.KPI_OUTPUT_ROOT) are existing; every other survey in the silver tables is new.
 
     INSERT (new surveys)  the step is calculated for the new surveys only; their rows are added to the newest saved

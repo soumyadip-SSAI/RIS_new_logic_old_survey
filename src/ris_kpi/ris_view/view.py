@@ -3,7 +3,7 @@
 Reads the newest saved silver status tables (step 1: total_defects_ca per status) and intermediate_10m_data (step 2:
 affected_length_ca_m / _km per status), the DB tables in RisView.DB_TABLES_DIR (master_upc_project: UPC filter and
 lengths; ID_DB_TABLES: DB id columns), builds the rows (ris_view/view_table.py), adds the DB id columns
-(ris_view/db_ids.py) and saves ris_view_data under RisView.KPI_OUTPUT_ROOT (year=/month=/day=<run date> + latest).
+(ris_view/db_ids.py) and saves <RisView.KPI_OUTPUT_ROOT>/ris_view_data.csv (the survey's folder).
 ris_view/pipeline.py runs it in one of two modes (ris_view/incremental.py):
 
   INSERT (new surveys)  calculated for the new surveys only -> rows added to the newest saved ris_view_data,
@@ -45,8 +45,7 @@ COUNT_TABLES = {
 def run(mode=UPDATE, surveys=None, run_time=None):
     """mode INSERT / UPDATE; surveys: survey keys to calculate (None = all); run_time: time of the run.
     Returns the saved ris_view_data."""
-    run_time = run_time or datetime.now()  # one time per run (pipeline.py): run date folder, created_at / updated_at
-    run_date = run_time.date()
+    run_time = run_time or datetime.now()  # one time per run (pipeline.py): created_at / updated_at
 
     # --- 1. Sources: newest saved silver status / intermediate_10m_data (only the surveys to calculate) ---
     tables = {defect: keep_surveys(load_status_table(cfg.SILVER_STATUS_ROOT, name), surveys, SILVER_SURVEY)
@@ -69,7 +68,7 @@ def run(mode=UPDATE, surveys=None, run_time=None):
     fresh = as_text(finalize(rows.assign(created_at=run_time, updated_at=run_time)))
     log.info("ris_view_data of this run — %s rows × %s cols", f"{len(fresh):,}", fresh.shape[1])
 
-    # --- 5. Into the newest saved ris_view_data -> run date + latest ---
+    # --- 5. Into the saved ris_view_data -> ris_view_data.csv ---
     stamp = fresh["updated_at"].iloc[0] if len(fresh) else str(run_time)  # as written in the CSV
     base, _ = load_latest(cfg.KPI_OUTPUT_ROOT, cfg.RIS_VIEW_DATA_NAME)
     if mode == INSERT:
@@ -78,5 +77,5 @@ def run(mode=UPDATE, surveys=None, run_time=None):
         out = fresh if base is None else update_rows(base, fresh, RIS_VIEW_KEY, RIS_VIEW_UPDATE,
                                                      cfg.RIS_VIEW_DATA_NAME, touch=("updated_at", stamp))
     out = refresh_defect_type_ids(out, db_tables, touch=("updated_at", stamp))   # ids of every saved row
-    save_run(out, cfg.KPI_OUTPUT_ROOT, cfg.RIS_VIEW_DATA_NAME, run_date)
+    save_run(out, cfg.KPI_OUTPUT_ROOT, cfg.RIS_VIEW_DATA_NAME)
     return out

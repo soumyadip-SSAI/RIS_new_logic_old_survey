@@ -128,10 +128,10 @@ def test_selected_steps_run_as_update(scenario):
     assert pipeline.run_ris_view(["view"], run_time=T1) is None and calls == [inc.UPDATE]
 
 
-def test_saved_surveys_from_latest_ris_view_data_on_s3(fake_s3, monkeypatch):
+def test_saved_surveys_from_saved_ris_view_data_on_s3(fake_s3, monkeypatch):
     monkeypatch.setattr(pipeline.RisView, "KPI_OUTPUT_ROOT", "s3://bucket/NSV/Gold_kpi_status")
     assert pipeline.saved_surveys() == set()
-    fake_s3.put(f"s3://bucket/NSV/Gold_kpi_status/{config.LATEST_FOLDER}/ris_view_data.csv",
+    fake_s3.put("s3://bucket/NSV/Gold_kpi_status/ris_view_data.csv",
                 "upc,phase,cycle,defect_detected_on,status\nN/1,1.0,1,2026-01-05,Open\n")
     assert pipeline.saved_surveys() == {"N/1|1|1|2026-01-05"}
 
@@ -158,17 +158,16 @@ def test_append_keeps_existing_rows_and_rejects_overlap():
         append.append_ris_trends_data(existing, existing.drop(columns="created_at"))
 
 
-def test_ris_trends_load_existing_reads_newest_saved_copy(tmp_path):
+def test_ris_trends_load_existing_reads_saved_copy(tmp_path):
     assert append.load_existing(tmp_path, "ris_trends_data") is None
     old = pd.DataFrame({"upc": ["N/1"], "phase": ["1"], "cycle": ["1"], "defect_detected_on": ["2026-01-05"]})
-    storage.save_run(old, tmp_path, "ris_trends_data", date(2026, 11, 1))
-    storage.save_run(old.assign(upc="N/2"), tmp_path, "ris_trends_data", date(2026, 11, 17))
-    assert append.load_existing(tmp_path, "ris_trends_data")["upc"].tolist() == ["N/2"]
+    storage.save_run(old, tmp_path, "ris_trends_data")
+    assert append.load_existing(tmp_path, "ris_trends_data")["upc"].tolist() == ["N/1"]
 
 
 def test_old_ris_trends_file_without_phase_is_rejected(tmp_path):
     storage.save_run(pd.DataFrame({"UPC": ["N/1"], "Defect_Detected_On": ["2026-01-05"]}), tmp_path,
-                     "ris_trends_data", date(2026, 11, 1))
+                     "ris_trends_data")
     with pytest.raises(ValueError, match="delete it"):
         append.load_existing(tmp_path, "ris_trends_data")
 

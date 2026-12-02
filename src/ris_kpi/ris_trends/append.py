@@ -1,10 +1,10 @@
 """Only new surveys: which silver surveys are not in ris_trends_data yet, and appending their rows.
 
 A survey is one upc + phase + cycle + detected_on combination (SURVEY_COLUMNS). The surveys already in the newest
-saved ris_trends_data (common/storage.py: latest year=/month=/day= folder, else latest/) are skipped; the silver
+saved ris_trends_data (common/storage.py: <root>/ris_trends_data.csv) are skipped; the silver
 tables are filtered to the other ("new") surveys before any calculation, the RIS trends are built for those only and
 their rows are appended to the table (created_at = updated_at = this run). Rows already in it are never changed (no
-update, unlike ris_view_data). The result is saved under the run date (year=/month=/day=) and copied to latest/.
+update, unlike ris_view_data). The result is saved as <root>/ris_trends_data.csv.
 
     no saved ris_trends_data -> every silver survey is new (the table is built from scratch)
     no new survey            -> nothing to calculate, nothing is written (also when every new survey's rows are

@@ -102,22 +102,23 @@ def test_upc_list_file(tmp_path, monkeypatch):
 
 def test_cli_scope_options(tmp_path, monkeypatch):
     parse = cli._build_parser().parse_args
-    cli.apply_scope(parse(["run", "--upc", "N_9", "--phase", "2"]))      # one survey, other levels: any folder
-    assert config.SILVER_SCOPE == [{"Zone": "", "Phase": "2", "Cycle": "", "UPC": "N/9"}]
-    cli.apply_scope(parse(["ris-trends", "--all-upcs"]))
-    assert config.SILVER_SCOPE == [ALL]
+    one = ["--zone", "B", "--phase", "2", "--cycle", "1", "--upc", "N_9"]
+    surveys, source = cli.apply_scope(parse(["run"] + one))               # one survey (all four levels)
+    assert surveys == config.SILVER_SCOPE == [{"Zone": "B", "Phase": "2", "Cycle": "1", "UPC": "N/9"}]
+    assert source == "command line"
+    with pytest.raises(ValueError, match="Every survey needs"):
+        cli.apply_scope(parse(["run", "--upc", "N_9", "--phase", "2"]))   # a level missing: refused
 
     listed = tmp_path / "list.csv"
     listed.write_bytes(UPC_LIST.encode())
-    cli.apply_scope(parse(["ris-view", "--upc-list", str(listed)]))
-    assert len(config.SILVER_SCOPE) == 2
+    assert len(cli.apply_scope(parse(["sync-db-ids", "--upc-list", str(listed)]))[0]) == 2
     monkeypatch.setattr(config, "UPC_LIST_FILE", listed)
     monkeypatch.setattr(config, "CONSIDER_UPC_LIST", True)
-    cli.apply_scope(parse(["run"]))                                      # default: the config list file
-    assert [s["UPC"] for s in config.SILVER_SCOPE] == ["N/1", "N/2"]
+    surveys, _ = cli.apply_scope(parse(["run"]))                         # default: the config list file
+    assert [s["UPC"] for s in surveys] == ["N/1", "N/2"]
     monkeypatch.setattr(config, "CONSIDER_UPC_LIST", False)
-    cli.apply_scope(parse(["run"]))
-    assert config.SILVER_SCOPE == [ALL]
+    with pytest.raises(ValueError, match="CONSIDER_UPC_LIST must be True"):
+        cli.apply_scope(parse(["run"]))
 
 
 def test_optional_table_without_any_file_is_empty(tmp_path, monkeypatch):

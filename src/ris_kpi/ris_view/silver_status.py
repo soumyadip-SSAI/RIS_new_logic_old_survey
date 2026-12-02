@@ -1,8 +1,8 @@
 """RIS view step 1 — silver tables with status.
 
 Each status table (RisView.STATUS_TABLES) is read from every UPC folder of RisView.SILVER_INPUT_DIR, stacked, given
-defect_reference_id / current_status / final_status (ris_view/status.py) and saved under RisView.SILVER_STATUS_ROOT
-(year=/month=/day=<run date> + latest, common/storage.py). ris_view/pipeline.py runs it in one of two modes
+defect_reference_id / current_status / final_status (ris_view/status.py) and saved as
+<RisView.SILVER_STATUS_ROOT>/<table>.csv (the survey's folder, common/storage.py). ris_view/pipeline.py runs it in one of two modes
 (ris_view/incremental.py):
 
   INSERT (new surveys)  silver rows of the new surveys, final_status 'Open', no DB lookup -> added to the newest saved
@@ -14,7 +14,6 @@ defect_reference_id / current_status / final_status (ris_view/status.py) and sav
     ris-kpi ris-view --step silver-status        # this step only (UPDATE)
 """
 import logging
-from datetime import datetime
 
 from ris_kpi.common.db_tables import load_db_tables
 from ris_kpi.common.silver import load_silver
@@ -28,17 +27,15 @@ log = logging.getLogger("silver_status")
 
 
 def run(mode=UPDATE, surveys=None, run_time=None):
-    """mode INSERT / UPDATE; surveys: survey keys to calculate (None = all); run_time: time of the run.
-    Returns {table: saved table}."""
-    run_time = run_time or datetime.now()  # one time per run (pipeline.py): run date folder
-    run_date = run_time.date()
+    """mode INSERT / UPDATE; surveys: survey keys to calculate (None = all); run_time: not used (same signature as
+    the other steps). Returns {table: saved table}."""
 
     # --- 1. Status tables (DB export), UPDATE only ---
     if mode == UPDATE:
         db = load_db_tables(cfg.DB_TABLES_DIR, cfg.STATUS_DB_TABLES)
         udm_defect_reference, cases = db["udm_defect_reference"], case_status(db["dlm_defect_case"])
 
-    # --- 2. Silver tables (all UPCs) + status columns, into the newest saved table -> run date + latest ---
+    # --- 2. Silver tables (all UPCs) + status columns, into the saved table -> <table>.csv ---
     outputs = {}
     for table, defect_collection in cfg.STATUS_TABLES.items():
         silver = keep_surveys(load_silver(cfg.SILVER_INPUT_DIR, table, keep_upcs=cfg.KEEP_UPCS), surveys,
@@ -49,6 +46,6 @@ def run(mode=UPDATE, surveys=None, run_time=None):
         else:
             fresh = add_status(silver, defect_collection, udm_defect_reference, cases, silver_key=cfg.STATUS_KEY[table])
             out = fresh if base is None else update_silver_status(base, fresh, table)
-        save_run(out, cfg.SILVER_STATUS_ROOT, table, run_date)
+        save_run(out, cfg.SILVER_STATUS_ROOT, table)
         outputs[table] = out
     return outputs

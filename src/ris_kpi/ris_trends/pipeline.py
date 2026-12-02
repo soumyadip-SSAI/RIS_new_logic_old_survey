@@ -3,10 +3,10 @@
     ris-kpi ris-trends
 
 Only new surveys (ris_trends/append.py): reads the newest saved ris_trends_data (RisTrends.OUTPUT_ROOT,
-year=/month=/day= folders, else latest/), keeps the silver rows (master_roughness_parent / master_rutting_parent, every
+<root>/ris_trends_data.csv), keeps the silver rows (master_roughness_parent / master_rutting_parent, every
 UPC folder of RisTrends.SILVER_INPUT_DIR) of the surveys (upc + phase + cycle + detected_on) not in it yet, builds
 their rows, adds the DB id columns (upc_id, survey_id, survey_source_id, id; ris_trends/db_ids.py), appends them
-(created_at = updated_at = this run) and saves the table under the run date + latest/ (common/storage.py). Existing
+(created_at = updated_at = this run) and saves the table (common/storage.py). Existing
 rows are never changed. Nothing saved yet -> every survey; no new survey -> nothing is calculated or written.
 
 Per grain (upc, source_system, detected_on, phase, cycle, zone, pavement_type), 3 rows:
@@ -22,7 +22,7 @@ from datetime import datetime
 
 from ris_kpi import config
 from ris_kpi.common.db_tables import load_db_tables
-from ris_kpi.common.storage import latest_location, save_run
+from ris_kpi.common.storage import save_run, table_location
 from ris_kpi.config import RisTrends as cfg
 from ris_kpi.ris_trends.append import (append_ris_trends_data, keep_new_surveys, load_existing,
                                        refresh_ris_trends_data, surveys_in)
@@ -51,10 +51,10 @@ def combine(kpis, categories):
 
 
 def run_ris_trends(run_time=None):
-    """Returns the location of the saved ris_trends_data (its latest/ copy when nothing was written)."""
+    """Returns the location of the saved ris_trends_data (also when nothing was written)."""
     run_time = run_time or datetime.now()
     start = time.time()
-    output_path = latest_location(cfg.OUTPUT_ROOT, cfg.RIS_TRENDS_OUTPUT_NAME)
+    output_path = table_location(cfg.OUTPUT_ROOT, cfg.RIS_TRENDS_OUTPUT_NAME)
 
     # --- 1. Silver tables (all UPCs), only the surveys not in ris_trends_data yet ---
     tables = {name: load_parent(cfg.SILVER_INPUT_DIR, name, cfg.KEEP_UPCS, cfg.KEEP_PAVEMENT_TYPES)
@@ -85,12 +85,12 @@ def run_ris_trends(run_time=None):
                                     drop=cfg.DROP_ROWS_WITHOUT_IDS)[FINAL_COLUMNS]
     log.info("ris_trends_data of the new surveys — %s rows × %s cols", f"{len(created):,}", created.shape[1])
 
-    # --- 6. Appended to the saved ris_trends_data (created_at = updated_at = this run) -> run date + latest ---
+    # --- 6. Appended to the saved ris_trends_data (created_at = updated_at = this run) -> ris_trends_data.csv ---
     if created.empty and existing is not None:
         log.info("No row left for the new surveys — nothing written (%s unchanged)", output_path)
         return output_path
     ris_trends_data = (refresh_ris_trends_data(existing, created, run_time) if cfg.REFRESH_SURVEYS
                        else append_ris_trends_data(existing, created, run_time))
-    path = save_run(ris_trends_data, cfg.OUTPUT_ROOT, cfg.RIS_TRENDS_OUTPUT_NAME, run_time.date())
+    path = save_run(ris_trends_data, cfg.OUTPUT_ROOT, cfg.RIS_TRENDS_OUTPUT_NAME)
     log.info("RIS trends done in %.1fs — %s", time.time() - start, path)
     return path

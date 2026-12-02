@@ -2,8 +2,8 @@
 with the roughness / rutting / cracking flags and statuses.
 
 Reads the silver tables (as_per_ca / child_10m, RisView.SILVER_INPUT_DIR, all UPC folders) and the newest saved
-silver status tables (parents, cracking as_per_ca: breach flags + final_status, step 1) and saves intermediate_10m_data
-under RisView.INTERMEDIATE_ROOT (year=/month=/day=<run date> + latest). ris_view/pipeline.py runs it in one of two
+silver status tables (parents, cracking as_per_ca: breach flags + final_status, step 1) and saves
+<RisView.INTERMEDIATE_ROOT>/intermediate_10m_data.csv (the survey's folder). ris_view/pipeline.py runs it in one of two
 modes (ris_view/incremental.py):
 
   INSERT (new surveys)  calculated for the new surveys only -> rows added to the newest saved intermediate_10m_data
@@ -13,7 +13,6 @@ modes (ris_view/incremental.py):
     ris-kpi ris-view --step intermediate        # this step only (UPDATE)
 """
 import logging
-from datetime import datetime
 
 from ris_kpi import config
 from ris_kpi.common.db_tables import load_db_tables
@@ -30,10 +29,8 @@ log = logging.getLogger("intermediate_10m")
 
 
 def run(mode=UPDATE, surveys=None, run_time=None):
-    """mode INSERT / UPDATE; surveys: survey keys to calculate (None = all); run_time: time of the run.
-    Returns the saved intermediate_10m_data."""
-    run_time = run_time or datetime.now()  # one time per run (pipeline.py): run date folder
-    run_date = run_time.date()
+    """mode INSERT / UPDATE; surveys: survey keys to calculate (None = all); run_time: not used (same signature as
+    the other steps). Returns the saved intermediate_10m_data."""
 
     # --- 1. Sources: silver status (parents, cracking as_per_ca), silver as_per_ca / child_10m ---
     rough, rut, crack = config.ROUGHNESS_TABLES, config.RUTTING_TABLES, config.CRACKING_TABLES
@@ -53,12 +50,12 @@ def run(mode=UPDATE, surveys=None, run_time=None):
     fresh = as_text(build_intermediate_10m(rough_10m, rut_10m, crack_10m)
                     .rename(columns={"detected_on": "defect_detected_on"}))
 
-    # --- 3. Into the newest saved intermediate_10m_data -> run date + latest ---
+    # --- 3. Into the saved intermediate_10m_data -> intermediate_10m_data.csv ---
     base, _ = load_latest(cfg.INTERMEDIATE_ROOT, cfg.INTERMEDIATE_NAME)
     if mode == INSERT:
         out = insert_surveys(base, fresh, TABLE_SURVEY, cfg.INTERMEDIATE_NAME)
     else:
         out = fresh if base is None else update_rows(base, fresh, INTERMEDIATE_KEY, INTERMEDIATE_UPDATE,
                                                      cfg.INTERMEDIATE_NAME)
-    save_run(out, cfg.INTERMEDIATE_ROOT, cfg.INTERMEDIATE_NAME, run_date)
+    save_run(out, cfg.INTERMEDIATE_ROOT, cfg.INTERMEDIATE_NAME)
     return out

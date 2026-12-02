@@ -1,7 +1,8 @@
-"""Copy `id` / `created_at` from the DB KPI tables into the saved outputs (run manually after `ris-kpi run`):
+"""Copy `id` / `created_at` from the DB KPI tables into the saved outputs of one survey (part of `ris-kpi run`,
+common/surveys.py; `ris-kpi sync-db-ids` runs it again on the survey folders):
 
-    run_data  = KPI_OUTPUT_ROOT/Latest/ris_view_data.csv, ris_trends_data.csv and the newest dated copy
-                year=/month=/day=/<same name>.csv (each overwritten in place, same name)
+    run_data  = <RisView.KPI_OUTPUT_ROOT>/ris_view_data.csv, <RisTrends.OUTPUT_ROOT>/ris_trends_data.csv (the survey's
+                folder; overwritten in place, same name)
     kpi_data  = DB export ris_view_kpi / ris_trends_kpi in DB_TABLES_DIR (DHMS/DIC_Staging/Latest)
 
 A run_data row whose KEYS match a kpi_data row takes that row's id and created_at, so the DB push later UPDATEs the
@@ -20,23 +21,17 @@ Old surveys without a survey_id (KEEP_ROWS_WITHOUT_SURVEY_ID=True): survey_id st
 key value matches an empty one, so such a row still finds its DB row (pushed earlier with survey_id NULL) on the
 other key columns.
 
-Both the Latest/ file and the newest dated copy (the one the next `ris-kpi run` reads) are synced, each on its own
-rows, so the DB ids are carried into the next run. Older dated copies are history and are not touched.
-
-    ris-kpi sync-db-ids --dry-run      # report only, nothing saved
+    ris-kpi sync-db-ids --dry-run      # report only, nothing saved (every survey of upc_to_run.csv)
     ris-kpi sync-db-ids                # copy and save
     ris-kpi sync-db-ids --only ris_view
 """
 import logging
 import re
-import tempfile
-from pathlib import Path
 
 import pandas as pd
 
 from ris_kpi import config
-from ris_kpi.common import s3, storage
-from ris_kpi.common.io import exists
+from ris_kpi.common import storage
 from ris_kpi.common.db_tables import find_db_table, read_db_table
 from ris_kpi.config import RisTrends, RisView
 
@@ -46,11 +41,12 @@ COPIED = ["id", "created_at"]
 DATE_KEYS = {"defect_detected_on"}
 TABLES = {
     "ris_view": {
-        "run_root": RisView.KPI_OUTPUT_ROOT, "run_name": RisView.RIS_VIEW_DATA_NAME, "db_table": "ris_view_kpi",
+        "run_root": (RisView, "KPI_OUTPUT_ROOT"), "run_name": RisView.RIS_VIEW_DATA_NAME, "db_table": "ris_view_kpi",
         "key": ["survey_source_id", "upc_id", "defect_detected_on", "survey_id", "defect_type_id", "status"],
     },
     "ris_trends": {
-        "run_root": RisTrends.OUTPUT_ROOT, "run_name": RisTrends.RIS_TRENDS_OUTPUT_NAME, "db_table": "ris_trends_kpi",
+        "run_root": (RisTrends, "OUTPUT_ROOT"), "run_name": RisTrends.RIS_TRENDS_OUTPUT_NAME,
+        "db_table": "ris_trends_kpi",
         "key": ["upc_id", "survey_id", "survey_source_id", "defect_detected_on", "pavement_type",
                 "roughness_ca_category", "roughness_irc_category", "rutting_ca_category", "rutting_irc_category"],
     },
@@ -138,13 +134,10 @@ def log_report(label, r, survey_cols):
                  .to_string(index=False))
 
 
-def run_data_locations(root, name):
-    """<root>/Latest/<name>.csv and the newest dated <root>/year=/month=/day=/<name>.csv (those that exist)."""
-    locations = [storage.latest_location(root, name)]
-    newest = storage.find_latest(root, name)                                       # newest dated copy (or Latest)
-    if newest is not None and str(newest) != str(locations[0]):
-        locations.append(newest)
-    return [loc for loc in locations if exists(loc)]
+def run_root(cfg):
+    """The table's folder, read when the sync runs (the roots are set per survey, common/surveys.py)."""
+    owner, attribute = cfg["run_root"]
+    return getattr(owner, attribute)
 
 
 def sync_location(name, location, kpi_data, key, dry_run):
@@ -161,37 +154,25 @@ def sync_location(name, location, kpi_data, key, dry_run):
     elif report["changed"] == 0:
         log.info("%s: ids already match the DB — %s not saved", name, location)
     else:
-        write_text(out, location)
+        storage.write_csv(out, location)
         log.info("%s: saved %s — %s rows", name, location, f"{len(out):,}")
     return report
 
 
 def sync_table(name, dry_run=False, db_dir=None):
-    """Copy the DB ids into the Latest/ copy and the newest dated copy of one table; returns the report of the first
-    synced copy (Latest/ when it exists), None when there is nothing to do."""
+    """Copy the DB ids into <run root>/<run name>.csv of one table; returns its report, None when there is nothing
+    to do (no saved file / no rows)."""
     cfg = TABLES[name]
     db_dir = db_dir or config.DB_TABLES_DIR
-    locations = run_data_locations(cfg["run_root"], cfg["run_name"])
-    if not locations:
-        log.warning("%s: no saved %s.csv in %s — nothing to do", name, cfg["run_name"], cfg["run_root"])
+    root = run_root(cfg)
+    location = storage.find_latest(root, cfg["run_name"])
+    if location is None:
+        log.warning("%s: no saved %s.csv in %s — nothing to do", name, cfg["run_name"], root)
         return None
     db_location = find_db_table(db_dir, cfg["db_table"])
     kpi_data = read_db_table(db_location)
-    log.info("%s: kpi_data %s (%s rows); syncing %s", name, db_location, f"{len(kpi_data):,}",
-             " and ".join(str(loc) for loc in locations))
-    reports = [sync_location(name, loc, kpi_data, cfg["key"], dry_run) for loc in locations]
-    return next((r for r in reports if r is not None), None)
-
-
-def write_text(df, location):
-    """df as CSV at location (S3 URI or local path), replacing the file."""
-    if s3.is_s3_uri(location):
-        with tempfile.TemporaryDirectory(prefix="ris_kpi_") as tmp:
-            path = Path(tmp) / Path(str(location)).name
-            df.to_csv(path, index=False)
-            s3.upload(path, location)
-    else:
-        df.to_csv(location, index=False)
+    log.info("%s: kpi_data %s (%s rows)", name, db_location, f"{len(kpi_data):,}")
+    return sync_location(name, location, kpi_data, cfg["key"], dry_run)
 
 
 def run_sync(only=None, dry_run=False):

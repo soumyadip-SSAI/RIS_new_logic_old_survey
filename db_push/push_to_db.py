@@ -1,7 +1,14 @@
-"""Push the latest RIS KPI tables from S3 into the Postgres DB (standalone, not part of the ris_kpi pipeline).
+"""Push the RIS KPI tables of a set of surveys from S3 into the Postgres DB (standalone, not part of the ris_kpi
+pipeline). The surveys are the rows of upc_to_run.csv (UPC_LIST_FILE in .env; --upc-list another CSV), the same list
+`ris-kpi run` used; every row needs upc, phase, cycle and zone:
 
-    s3://.../DHMS/NSV/Gold/Processed_surveys/Latest/ris_view_data.csv    -> <schema>.ris_view_kpi
-    s3://.../DHMS/NSV/Gold/Processed_surveys/Latest/ris_trends_data.csv  -> <schema>.ris_trends_kpi   (phase, cycle not pushed)
+    <gold>/Zone=A/Phase=1/Cycle=1/UPC=N_01001_03002_RJ/ris_view_data.csv    -> <schema>.ris_view_kpi
+    <gold>/Zone=A/Phase=1/Cycle=1/UPC=N_01001_03002_RJ/ris_trends_data.csv  -> <schema>.ris_trends_kpi  (phase, cycle
+                                                                              not pushed)
+    <gold> = S3_GOLD_OUTPUT_DIR in .env (default s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys)
+
+The files of all the surveys are stacked into one table each. A survey without its file stops the push before the DB
+is touched (run `ris-kpi run` for it first, or leave it out of the list).
 
 For every table:
   1. Columns: only the columns that exist both in the CSV and in the DB table are pushed; the others are skipped
@@ -26,10 +33,12 @@ Usage (from the repo root, with the project venv active):
     python db_push/push_to_db.py                      # dry run (DRY_RUN below)
     python db_push/push_to_db.py --dry-run false      # actually insert / update
     python db_push/push_to_db.py --only ris_view      # one table only (ris_view / ris_trends)
-    python db_push/push_to_db.py --view-csv a.csv --trends-csv b.csv   # local CSVs instead of S3
+    python db_push/push_to_db.py --upc-list other.csv  # the surveys of another CSV
+    python db_push/push_to_db.py --view-csv a.csv --trends-csv b.csv   # local CSVs instead of the survey folders
 
-Run log: everything printed (and an error's traceback) also goes to logs/push[_dry-run]_<YYYY-MM-DD_HHMMSS>.log in
-the repository root (LOG_DIR in .env), copied to LOG_S3_URI (s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/logs/) at the end.
+Run log: everything printed (and an error's traceback) also goes to push[_dry-run]_<YYYY-MM-DD_HHMMSS>.log in the log
+folder of every survey of the list, logs/N_01001_03002_RJ_P1_C1_A/ in the repository root (LOG_DIR in .env), copied to
+<LOG_S3_URI>/N_01001_03002_RJ_P1_C1_A/ (s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/logs/) at the end.
 """
 import argparse
 import io
@@ -53,9 +62,8 @@ from psycopg2.extras import execute_values
 # ---------------------------------------------------------------------------------------------------------------------
 DRY_RUN = True                     # True: read and report only. False: insert / update in the DB (or --dry-run false)
 
-# Folder with ris_view_data.csv / ris_trends_data.csv: <S3_GOLD_OUTPUT_DIR>/Latest from .env (read in main),
-# else this default
-DEFAULT_SOURCE_DIR = "s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/Latest"
+# Folder with one sub-folder per survey: S3_GOLD_OUTPUT_DIR from .env (read in main), else this default
+DEFAULT_GOLD_DIR = "s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys"
 TABLES = {
     # name: CSV file in the source folder, DB table, CSV columns never pushed
     "ris_view": {"file": "ris_view_data.csv", "table": "ris_view_kpi", "drop": []},
@@ -97,10 +105,92 @@ def db_settings():
             "dbname": os.environ["DB_NAME"], "user": os.environ["DB_USER"], "password": os.environ["DB_PASSWORD"]}
 
 
-def source_dir():
-    """Folder of the CSVs: <S3_GOLD_OUTPUT_DIR>/Latest (same .env key as the ris_kpi run), else DEFAULT_SOURCE_DIR."""
-    gold = (os.environ.get("S3_GOLD_OUTPUT_DIR") or "").strip().rstrip("/")
-    return f"{gold}/Latest" if gold else DEFAULT_SOURCE_DIR
+def gold_dir():
+    """S3_GOLD_OUTPUT_DIR (same .env key as the ris_kpi run), else DEFAULT_GOLD_DIR."""
+    return (os.environ.get("S3_GOLD_OUTPUT_DIR") or "").strip().rstrip("/") or DEFAULT_GOLD_DIR
+
+
+# --- Surveys: the same names as ris_kpi/common/surveys.py (tests/test_surveys.py checks they agree) ---
+SURVEY_COLUMNS = {"zone": "Zone", "phase": "Phase", "cycle": "Cycle", "upc": "UPC"}
+
+
+def _clean(key, value):
+    """One survey value: trimmed, phase / cycle '2' (not '2.0'), UPC in '/' form, a 'Zone=A' style prefix dropped."""
+    value = str(value or "").strip()
+    if value.lower().startswith(f"{key.lower()}="):
+        value = value[len(key) + 1:].strip()
+    if key in ("Phase", "Cycle") and value.endswith(".0"):
+        value = value[:-2]
+    return value.replace("_", "/") if key == "UPC" else value
+
+
+def upc_list_file():
+    """UPC_LIST_FILE from .env (relative to the repository root, or absolute), default upc_to_run.csv."""
+    path = Path((os.environ.get("UPC_LIST_FILE") or "upc_to_run.csv").strip())
+    return path if path.is_absolute() else HERE.parent / path
+
+
+def read_surveys(path):
+    """The rows of the survey list -> [{"Zone", "Phase", "Cycle", "UPC"}] (empty rows and duplicates dropped)."""
+    df = pd.read_csv(path, dtype=str, encoding="utf-8-sig", keep_default_na=False, skipinitialspace=True)
+    df.columns = [str(c).strip().lower() for c in df.columns]
+    missing = [c for c in SURVEY_COLUMNS if c not in df.columns]
+    if missing:
+        raise ValueError(f"{path}: missing column(s) {missing} (needed: {', '.join(SURVEY_COLUMNS)})")
+    surveys = []
+    for row in df[list(SURVEY_COLUMNS)].to_dict("records"):
+        survey = {key: _clean(key, row[col]) for col, key in SURVEY_COLUMNS.items()}
+        if any(survey.values()) and survey not in surveys:
+            if not all(survey.values()):
+                raise ValueError(f"{path}: every row needs upc, phase, cycle and zone: {row}")
+            surveys.append(survey)
+    if not surveys:
+        raise ValueError(f"{path} lists no survey")
+    return surveys
+
+
+def survey_folder(survey):
+    """'Zone=A/Phase=1/Cycle=1/UPC=N_01001_03002_RJ' (the survey's output folder under the gold folder)."""
+    return "/".join(f"{key}={survey[key].replace('/', '_') if key == 'UPC' else survey[key]}"
+                    for key in ("Zone", "Phase", "Cycle", "UPC"))
+
+
+def log_folder(survey):
+    """'N_01001_03002_RJ_P1_C1_A' (the survey's log folder)."""
+    return f"{survey['UPC'].replace('/', '_')}_P{survey['Phase']}_C{survey['Cycle']}_{survey['Zone']}"
+
+
+def describe(survey):
+    return f"{survey['UPC']} phase {survey['Phase']} cycle {survey['Cycle']} zone {survey['Zone']}"
+
+
+def read_surveys_table(cfg, surveys, gold):
+    """(the table's CSVs of every survey stacked, list of missing files). Prints the rows per survey."""
+    frames, missing = [], []
+    for survey in surveys:
+        source = f"{gold}/{survey_folder(survey)}/{cfg['file']}"
+        try:
+            df = read_csv(source)
+        except Exception as e:
+            if not _is_missing(e):
+                raise
+            print(f"!! {describe(survey)}: no {source}")
+            missing.append(source)
+            continue
+        print(f"   {describe(survey)}: {len(df):,} rows  ({source})")
+        frames.append(df)
+    if not frames:
+        return pd.DataFrame(), missing
+    columns = list(dict.fromkeys(c for df in frames for c in df.columns))
+    return pd.concat([df.reindex(columns=columns) for df in frames], ignore_index=True), missing
+
+
+def _is_missing(error):
+    """A file that does not exist (local, or S3 NoSuchKey / 404)."""
+    if isinstance(error, FileNotFoundError):
+        return True
+    code = str(getattr(error, "response", {}).get("Error", {}).get("Code", ""))
+    return code in {"NoSuchKey", "404", "NotFound"}
 
 
 def read_csv(source):
@@ -195,12 +285,12 @@ def ident_list(cols):
 # ---------------------------------------------------------------------------------------------------------------------
 # Plan (read only)
 # ---------------------------------------------------------------------------------------------------------------------
-def plan_table(cur, name, cfg, schema, source):
-    """Everything needed to push one table; None when it cannot be pushed (reason logged)."""
+def plan_table(cur, name, cfg, schema, source, df):
+    """Everything needed to push one table (df: its rows, read from source); None when it cannot be pushed (reason
+    logged)."""
     table = cfg["table"]
     print(f"\n{'=' * 100}\n{name}: {source}  ->  {schema}.{table}\n{'=' * 100}")
 
-    df = read_csv(source)
     dropped = [c for c in cfg["drop"] if c in df.columns]
     df = df.drop(columns=dropped)
     print(f"CSV: {len(df):,} rows, {len(df.columns)} columns" + (f" (not pushed: {dropped})" if dropped else ""))
@@ -406,12 +496,13 @@ def write_table(cur, plan):
 
 # ---------------------------------------------------------------------------------------------------------------------
 def parse_args():
-    p = argparse.ArgumentParser(description="Push ris_view_data / ris_trends_data (S3 Latest) to the DB")
+    p = argparse.ArgumentParser(description="Push ris_view_data / ris_trends_data of the listed surveys to the DB")
     p.add_argument("--dry-run", choices=["true", "false"], default=None,
                    help=f"true: report only, false: write to the DB (default: DRY_RUN = {DRY_RUN})")
     p.add_argument("--only", choices=list(TABLES), action="append", help="push only this table (repeatable)")
-    p.add_argument("--view-csv", help="local ris_view_data.csv instead of S3")
-    p.add_argument("--trends-csv", help="local ris_trends_data.csv instead of S3")
+    p.add_argument("--upc-list", help="surveys of this CSV (upc, phase, cycle, zone) instead of UPC_LIST_FILE")
+    p.add_argument("--view-csv", help="local ris_view_data.csv instead of the survey folders")
+    p.add_argument("--trends-csv", help="local ris_trends_data.csv instead of the survey folders")
     return p.parse_args()
 
 
@@ -420,20 +511,39 @@ def main(args=None):
     dry_run = DRY_RUN if args.dry_run is None else args.dry_run == "true"
     sources = {"ris_view": args.view_csv, "ris_trends": args.trends_csv}
     load_env()
-    folder = source_dir()
+    gold = gold_dir()
+    surveys = survey_list(args)
     settings = db_settings()
     schema = os.environ.get("DB_SCHEMA") or "public"
     print(f"{'DRY RUN - nothing is written to the DB' if dry_run else 'LIVE RUN - the DB will be changed'}\n"
-          f"DB: {settings['user']}@{settings['host']}:{settings['port']}/{settings['dbname']} schema {schema}")
+          f"DB: {settings['user']}@{settings['host']}:{settings['port']}/{settings['dbname']} schema {schema}\n"
+          f"Surveys ({len(surveys)}) under {gold}:\n" + "\n".join(f"   {describe(s)}" for s in surveys))
+
+    # --- the CSVs, before the DB is touched ---
+    data, missing = {}, []
+    for name, cfg in TABLES.items():
+        if args.only and name not in args.only:
+            continue
+        if sources[name]:
+            data[name] = (sources[name], read_csv(sources[name]))
+            continue
+        print(f"\n{name}: {cfg['file']} of every survey")
+        df, gone = read_surveys_table(cfg, surveys, gold)
+        missing += gone
+        data[name] = (f"{cfg['file']} of {len(surveys)} survey(s), {len(df):,} rows", df)
+    if missing:
+        print(f"\n!! {len(missing)} file(s) missing (see above) - nothing pushed. Run `ris-kpi run` for those surveys "
+              "or take them out of the list.")
+        return 1
 
     conn = psycopg2.connect(connect_timeout=15, application_name="ris_kpi_db_push", **settings)
     try:
         with conn.cursor() as cur:
             plans = []
             for name, cfg in TABLES.items():
-                if args.only and name not in args.only:
+                if name not in data:
                     continue
-                plan = plan_table(cur, name, cfg, schema, sources[name] or f"{folder}/{cfg['file']}")
+                plan = plan_table(cur, name, cfg, schema, *data[name])
                 if plan is not None:
                     report(plan)
                     plans.append(plan)
@@ -467,7 +577,8 @@ def main(args=None):
 
 
 # ---------------------------------------------------------------------------------------------------------------------
-# Run log: everything printed goes to the screen and to <LOG_DIR>/push[_dry-run]_<time>.log, copied to LOG_S3_URI
+# Run log: everything printed goes to the screen and to push[_dry-run]_<time>.log in the log folder of every survey,
+# <LOG_DIR>/N_01001_03002_RJ_P1_C1_A/, copied to <LOG_S3_URI>/N_01001_03002_RJ_P1_C1_A/
 # ---------------------------------------------------------------------------------------------------------------------
 DEFAULT_LOG_S3_URI = "s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/logs"     # same key and default as the ris-kpi run logs
 
@@ -490,39 +601,58 @@ class _Tee:
         return getattr(self.stream, name)
 
 
+def survey_list(args):
+    """The surveys to push: args.surveys when already read (run_logged), else --upc-list / UPC_LIST_FILE."""
+    if getattr(args, "surveys", None):
+        return args.surveys
+    load_env()
+    return read_surveys(getattr(args, "upc_list", None) or upc_list_file())
+
+
 def log_settings(dry_run, now=None):
-    """(log file path, S3 folder or '') from .env: LOG_DIR (default logs), LOG_S3_URI (S3 runs only)."""
+    """(local LOG_DIR, log file name, S3 log folder or '') from .env: LOG_DIR (default logs), LOG_S3_URI (S3 runs
+    only)."""
     load_env()
     log_dir = Path((os.environ.get("LOG_DIR") or "logs").strip())
     log_dir = log_dir if log_dir.is_absolute() else HERE.parent / log_dir
     storage = (os.environ.get("RIS_KPI_STORAGE") or "s3").strip().lower()
     s3_uri = os.environ.get("LOG_S3_URI", DEFAULT_LOG_S3_URI) if storage == "s3" else ""
     name = f"push{'_dry-run' if dry_run else ''}_{(now or datetime.now()):%Y-%m-%d_%H%M%S}.log"
-    return log_dir / name, s3_uri.strip().rstrip("/")
+    return log_dir, name, s3_uri.strip().rstrip("/")
 
 
-def copy_log(path, uri):
-    """Upload the log file to <uri>/<file name>; returns the S3 URI (None when uri is empty)."""
+def copy_log(path, uri, folder=""):
+    """Upload the log file to <uri>/<folder>/<file name>; returns the S3 URI (None when uri is empty)."""
     if not uri:
         return None
     bucket, _, prefix = uri[len("s3://"):].partition("/")
-    key = f"{prefix.strip('/')}/{path.name}" if prefix.strip("/") else path.name
+    key = "/".join(part for part in (prefix.strip("/"), folder, path.name) if part)
     boto3.client("s3").upload_file(str(path), bucket, key)
     return f"s3://{bucket}/{key}"
 
 
 def run_logged():
-    """main() with its output also in the log file; the file is copied to S3 also when the push fails."""
+    """main() with its output also in the log file of every survey; the files are copied to S3 also when the push
+    fails. A survey list that cannot be read: the log goes directly into LOG_DIR / LOG_S3_URI."""
     args = parse_args()
     dry_run = DRY_RUN if args.dry_run is None else args.dry_run == "true"
-    path, uri = log_settings(dry_run)
+    log_dir, name, uri = log_settings(dry_run)
+    list_error = None
+    try:
+        args.surveys = survey_list(args)
+    except Exception as e:                           # reported inside the log below
+        args.surveys, list_error = [], e
+    folders = [log_folder(s) for s in args.surveys] or [""]
+    path = log_dir / folders[0] / name
     path.parent.mkdir(parents=True, exist_ok=True)
     code = 1
     with open(path, "w", encoding="utf-8") as f:
         console = sys.stdout, sys.stderr
         sys.stdout, sys.stderr = _Tee(console[0], f), _Tee(console[1], f)
         try:
-            print(f"Log file: {path}")
+            print(f"Log file: {name} in the log folder of {len(args.surveys)} survey(s): {', '.join(folders)}")
+            if list_error is not None:
+                raise list_error
             code = main(args)
         except SystemExit as e:                      # e.g. missing DB settings: the message goes into the log too
             if isinstance(e.code, str):
@@ -534,15 +664,21 @@ def run_logged():
             traceback.print_exc()
             code = 1
         finally:
-            print(f"push {'done' if code == 0 else 'FAILED'} (exit code {code}) | log: {path}")
+            print(f"push {'done' if code == 0 else 'FAILED'} (exit code {code}) | log: {name}")
             sys.stdout.flush()
             sys.stdout, sys.stderr = console
-    try:
-        copied = copy_log(path, uri)
-        if copied:
-            print(f"Log copied to {copied}")
-    except Exception as e:                           # never change the push result because of its log copy
-        print(f"!! Log not copied to {uri}: {e}", file=sys.stderr)
+    for folder in folders:
+        local = log_dir / folder / name
+        if local != path:
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_bytes(path.read_bytes())
+        print(f"Log: {local}")
+        try:
+            copied = copy_log(local, uri, folder)
+            if copied:
+                print(f"Log copied to {copied}")
+        except Exception as e:                       # never change the push result because of its log copy
+            print(f"!! Log not copied to {uri}/{folder}: {e}", file=sys.stderr)
     return code
 
 

@@ -1,8 +1,6 @@
-"""upc_flow support in gold: survey_id placeholder, Latest folder name from the environment."""
+"""upc_flow support in gold: survey_id placeholder."""
 import pandas as pd
 
-from ris_kpi import config
-from ris_kpi.common import storage
 from ris_kpi.common.db_ids import fill_survey_id_placeholders, survey_id_placeholder
 
 
@@ -19,10 +17,3 @@ def test_fill_only_missing_and_only_when_enabled():
     out = fill_survey_id_placeholders(df, True)
     assert out["survey_id"].iloc[0] == "s1" and out["survey_id"].iloc[1] == survey_id_placeholder("N/1", "2", "1")
 
-
-def test_empty_latest_folder_writes_into_the_root(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, "LATEST_FOLDER", "")
-    assert str(storage.latest_location(tmp_path, "t")) == str(tmp_path / "t.csv")
-    storage.save_run(pd.DataFrame({"a": [1]}), tmp_path, "t", pd.Timestamp("2026-11-26").date())
-    assert (tmp_path / "t.csv").is_file() and (tmp_path / "year=2026/month=11/day=26/t.csv").is_file()
-    assert storage.find_latest(tmp_path, "t") == tmp_path / "year=2026/month=11/day=26/t.csv"

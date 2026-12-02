@@ -6,8 +6,8 @@ Both read the DB tables straight from S3 (DB_TABLES_DIR, written there by the DB
 only for the id columns, not the defect statuses. When only defect statuses changed, run the RIS view alone
 (ris_kpi.ris_view.run_ris_view / `ris-kpi status-update`).
 
-Outputs are saved under <root>/year=YYYY/month=MM/day=DD/ for the run date and copied to <root>/latest/; one run time
-is used for both steps (run date folder, created_at / updated_at).
+Outputs are saved as <root>/<table>.csv (common/storage.py; `ris-kpi run` sets the roots per survey,
+common/surveys.py); one run time is used for both steps (created_at / updated_at).
 """
 import logging
 import time

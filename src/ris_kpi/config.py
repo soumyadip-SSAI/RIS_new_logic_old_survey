@@ -69,42 +69,34 @@ if STORAGE == "s3":
     #                        master_upc_project, master_survey_system, survey_data_map, master_defect_type) - <table>.csv
     #   S3_SILVER_INPUT_DIR  input: silver tables, one folder per survey (common/silver.py):
     #                        <dir>/Zone=B/Phase=1/Cycle=1/UPC=N_01002_01001_GJ/dlm_kpi_new/<table>.parquet
-    #   S3_GOLD_OUTPUT_DIR   output: every table (silver status tables, intermediate_10m_data, ris_view_data,
-    #                        ris_trends_data), saved as <dir>/year=YYYY/month=MM/day=DD/<table>.csv (run date) +
-    #                        <dir>/Latest/<table>.csv (common/storage.py); the newest copy is read back on the next run
+    #   S3_GOLD_OUTPUT_DIR   output: one folder per survey, like silver (common/surveys.py):
+    #                        <dir>/Zone=A/Phase=1/Cycle=1/UPC=N_01001_03002_RJ/<table>.csv for every table (silver
+    #                        status tables, intermediate_10m_data, ris_view_data, ris_trends_data), replaced by every
+    #                        run of that survey
     DB_TABLES_DIR = env_s3("S3_DB_TABLES_DIR", "s3://dhms-new-stgae/NSV/DHMS/DIC_Staging/Latest")
     SILVER_INPUT_DIR = env_s3("S3_SILVER_INPUT_DIR", "s3://dhms-new-stgae/DHMS/NSV/Silver")
     GOLD_OUTPUT_DIR = env_s3("S3_GOLD_OUTPUT_DIR", "s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys")
-    SILVER_STATUS_ROOT = GOLD_OUTPUT_DIR     # silver tables (all UPCs stacked) + status columns
-    INTERMEDIATE_ROOT = GOLD_OUTPUT_DIR      # intermediate_10m_data
-    KPI_OUTPUT_ROOT = GOLD_OUTPUT_DIR        # ris_view_data, ris_trends_data
-    LATEST_FOLDER = "Latest"
 elif STORAGE == "local":
     # Development without AWS access: fixed folders in the repository (same layout as on S3)
     INPUT_DATA_DIR = ROOT_DIR / "input_data"
     OUTPUT_DATA_DIR = ROOT_DIR / "output_data"
     DB_TABLES_DIR = INPUT_DATA_DIR / "raw_db_tables"   # <table>.csv, or <table>/<YYYY>/<MM>/<DD>/<table>.csv
     SILVER_INPUT_DIR = INPUT_DATA_DIR / "silver_data"
-    SILVER_STATUS_ROOT = OUTPUT_DATA_DIR / "silver_data_with_status"
-    INTERMEDIATE_ROOT = OUTPUT_DATA_DIR / "output_kpi_data"
-    KPI_OUTPUT_ROOT = OUTPUT_DATA_DIR / "output_kpi_data"
-    LATEST_FOLDER = "latest"
+    GOLD_OUTPUT_DIR = OUTPUT_DATA_DIR / "Processed_surveys"
 else:
     raise ValueError(f"RIS_KPI_STORAGE must be 's3' or 'local', not {STORAGE!r}")
-# RIS_KPI_LATEST_FOLDER (.env / environment): name of the copy-of-the-newest-run folder in every output root;
-# set but empty = the files directly in the output root (upc_flow: <gold>/Latest_v2/<table>.csv)
-if "RIS_KPI_LATEST_FOLDER" in os.environ:
-    LATEST_FOLDER = os.environ["RIS_KPI_LATEST_FOLDER"].strip().strip("/")
+# Where the pipeline steps read and write their tables (common/storage.py: <root>/<table>.csv). `ris-kpi run` points
+# them at an empty temporary folder per survey and copies the result to the survey's folder in GOLD_OUTPUT_DIR
+# (common/surveys.py); `ris-kpi sync-db-ids` points them at the survey's folder itself.
+SILVER_STATUS_ROOT = INTERMEDIATE_ROOT = KPI_OUTPUT_ROOT = GOLD_OUTPUT_DIR
 
 
 # Which silver folders a run reads: <SILVER_INPUT_DIR>/Zone=<zone>/Phase=<phase>/Cycle=<cycle>/UPC=<upc>/...
 # Set in .env (see the top of this file):
-#   CONSIDER_UPC_LIST=True   only the surveys listed in UPC_LIST_FILE (one row per survey folder)
-#   CONSIDER_UPC_LIST=False  every Zone / Phase / Cycle / UPC folder under SILVER_INPUT_DIR
-# UPC_LIST_FILE: CSV with the columns upc, phase, cycle, zone (any order; upc in '/' or '_' form; an empty cell =
-# every folder of that level). Rows of surveys not in the run are never changed in the gold tables.
-# Command line overrides (common/silver.py, cli.py): --upc-list FILE, --all-upcs, --zone/--phase/--cycle/--upc
-# (one survey).
+#   CONSIDER_UPC_LIST=True   the surveys listed in UPC_LIST_FILE (one row per survey folder). Must stay True here:
+#                            every survey is run on its own and needs all four values (common/surveys.py)
+# UPC_LIST_FILE: CSV with the columns upc, phase, cycle, zone (any order; upc in '/' or '_' form; every cell filled).
+# Command line overrides (cli.py): --upc-list FILE, --zone/--phase/--cycle/--upc (one survey, all four given).
 CONSIDER_UPC_LIST = env_bool("CONSIDER_UPC_LIST", True)
 UPC_LIST_FILE = ROOT_DIR / (os.getenv("UPC_LIST_FILE") or "upc_to_run.csv").strip()   # an absolute path stays as is
 # ris_view_data and ris_trends_data: True = rows with an empty upc_id / survey_id / survey_source_id are dropped,
@@ -123,8 +115,10 @@ KEEP_ROWS_WITHOUT_SURVEY_ID = env_bool("KEEP_ROWS_WITHOUT_SURVEY_ID", False)
 # Set at run time from the settings above (list of {"Zone", "Phase", "Cycle", "UPC"}); None = not resolved yet
 SILVER_SCOPE = None
 
-# Run logs (common/run_log.py): one file per run, <LOG_DIR>/<command>_<YYYY-MM-DD_HHMMSS>.log (relative to the
-# repository root, or absolute), copied to LOG_S3_URI when the run ends (S3 runs only; set but empty = not copied)
+# Run logs (common/run_log.py): one folder per survey, one file per run of that survey:
+#   <LOG_DIR>/N_01001_03002_RJ_P1_C1_A/run_<YYYY-MM-DD_HHMMSS>.log   (LOG_DIR relative to the repository root, or
+#   absolute), copied to <LOG_S3_URI>/N_01001_03002_RJ_P1_C1_A/ when the survey ends (S3 runs only; set but empty =
+#   not copied). The DB push (db_push/push_to_db.py) writes push_<time>.log into the same folders.
 LOG_DIR = ROOT_DIR / (os.getenv("LOG_DIR") or "logs").strip()
 LOG_S3_URI = ((os.getenv("LOG_S3_URI", "s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/logs") if STORAGE == "s3" else "")
               .strip().rstrip("/"))
@@ -150,7 +144,7 @@ PAVEMENT_TYPE_ALIASES = {"Cement concrete": "Cement Concrete"}
 
 class RisView:
     """RIS view (ris_kpi.ris_view): silver status -> intermediate_10m_data -> ris_view_data (+ DB ids).
-    ris_view/pipeline.py picks the scenario from the surveys in latest/ris_view_data.csv:
+    ris_view/pipeline.py picks the scenario from the surveys in the saved ris_view_data.csv:
     scenario 1 (some silver surveys are new): INSERT for the new surveys, then UPDATE for all;
     scenario 2 (no new survey): UPDATE for all (ris_view/incremental.py)."""
     # UPCs in '/' form (e.g. ["N/08009/04001/GJ"]). Empty = all UPCs.
@@ -194,12 +188,8 @@ class RisView:
     SURVEY_ID_FALLBACK = SURVEY_ID_FALLBACK
 
     # --- Output (file names without .csv) ---
-    # Every output table is saved twice (common/storage.py):
-    #   <root>/year=YYYY/month=MM/day=DD/<name>.csv  one folder per run date (a second run on the same day overwrites)
-    #   <root>/latest/<name>.csv                     the newest run, overwritten by every run
-    # Each step reads the newest dated copy of its table, inserts / updates rows (ris_view/incremental.py) and saves
-    # it under the run date.
-    SILVER_STATUS_ROOT = SILVER_STATUS_ROOT          # <status table>.csv: all UPCs stacked + status columns
+    # <root>/<name>.csv (common/storage.py); the roots are set per survey (common/surveys.py)
+    SILVER_STATUS_ROOT = SILVER_STATUS_ROOT          # <status table>.csv: silver rows + status columns
     INTERMEDIATE_ROOT = INTERMEDIATE_ROOT
     INTERMEDIATE_NAME = "intermediate_10m_data"
     KPI_OUTPUT_ROOT = KPI_OUTPUT_ROOT
@@ -235,8 +225,7 @@ class RisTrends:
     REFRESH_SURVEYS = env_bool("RIS_TRENDS_REFRESH_SURVEYS", True)
 
     # --- Output ---
-    # ris_trends_data, saved as OUTPUT_ROOT/year=YYYY/month=MM/day=DD/ris_trends_data.csv (run date) + latest/.
-    # Also an input: only silver surveys (upc + phase + cycle + detected_on) not in the newest saved copy are
-    # calculated and appended (ris_trends/append.py). Delete the saved copies (dated folders + latest) to rebuild it.
+    # ris_trends_data, saved as OUTPUT_ROOT/ris_trends_data.csv (the survey's folder, set per survey:
+    # common/surveys.py)
     OUTPUT_ROOT = KPI_OUTPUT_ROOT
     RIS_TRENDS_OUTPUT_NAME = "ris_trends_data"

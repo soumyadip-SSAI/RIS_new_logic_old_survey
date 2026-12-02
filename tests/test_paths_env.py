@@ -20,6 +20,6 @@ def test_paths_from_environment():
            # the fresh interpreter finds ris_kpi where this test process found it (no install needed)
            "PYTHONPATH": os.pathsep.join([os.path.dirname(os.path.dirname(config.__file__)), os.environ.get("PYTHONPATH", "")])}
     code = ("from ris_kpi import config as c; print(c.DB_TABLES_DIR, c.SILVER_INPUT_DIR, c.RisView.SILVER_STATUS_ROOT, "
-            "c.RisView.INTERMEDIATE_ROOT, c.RisView.KPI_OUTPUT_ROOT, c.RisTrends.OUTPUT_ROOT, c.LATEST_FOLDER)")
+            "c.RisView.INTERMEDIATE_ROOT, c.RisView.KPI_OUTPUT_ROOT, c.RisTrends.OUTPUT_ROOT, c.GOLD_OUTPUT_DIR)")
     out = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, check=True).stdout.split()
-    assert out == ["s3://b/db", "s3://b/silver"] + ["s3://b/gold"] * 4 + ["Latest"]
+    assert out == ["s3://b/db", "s3://b/silver"] + ["s3://b/gold"] * 5

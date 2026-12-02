@@ -1,68 +1,95 @@
 # RIS KPI (new silver logic) - processed surveys
 
-Gold for the surveys already processed into silver, run by hand one survey list at a time (no cron):
-`upc_to_run.csv` -> `ris-kpi run` -> `ris-kpi sync-db-ids` -> `db_push/push_to_db.py`.
+Gold for the surveys already processed into silver, run by hand (no cron), **one survey at a time**:
 
-Same structure as `ris_kpi_golden_new_logic_modular`; the logic is the gold of the WFM pipeline
-(`WFM_Workflow_New_Parent_Child_Logic`, `gold/` + `push_gold/`, commit c409dc3), e.g. the status match per table
-(roughness / rutting parent on the silver `defect_id`, cracking / pothole / ravelling on the silver `id`).
+1. List the surveys in `upc_to_run.csv` (`upc`, `phase`, `cycle`, `zone`; one survey or several).
+2. `ris-kpi run`: for every survey, calculate the KPIs, take the DB ids of rows already in the DB (sync-db-ids), and
+   save everything to the survey's own folder.
+3. `python db_push/push_to_db.py`: dry run for the same surveys; check it.
+4. `python db_push/push_to_db.py --dry-run false`: push them to the DB.
+
+The logic is the gold of the WFM pipeline (`WFM_Workflow_New_Parent_Child_Logic`, `gold/` + `push_gold/`, commit
+c409dc3), e.g. the status match per table (roughness / rutting parent on the silver `defect_id`, cracking / pothole /
+ravelling on the silver `id`).
 
 Builds the RIS KPI tables `ris_view_data` and `ris_trends_data` from the **new silver tables** and the DHMS database
 tables (defect statuses, UPC / survey / defect type masters). Every input is read from S3 and every output is written
-to S3; nothing is kept on the machine that runs it.
+to S3. The KPI logic comes from `RIS_View_new_logic_modular` / `RIS_Trends_new_logic_modular`:
 
-It has the same structure, output folders and incremental runs as `ris_kpi_golden_modular_dic`. The KPI logic comes
-from `RIS_View_new_logic_modular` / `RIS_Trends_new_logic_modular`:
-
-- **Silver input:** one folder per UPC (`Zone=/Phase=/Cycle=/UPC=/`), read and stacked.
-- **Intermediate table:** the old `final_intermediate` is replaced by `intermediate_10m_data`, which needs no
-  `master_chainage` and no reporting intervals.
+- **Silver input:** one folder per survey (`Zone=/Phase=/Cycle=/UPC=/`).
+- **Intermediate table:** `intermediate_10m_data`, which needs no `master_chainage` and no reporting intervals.
 - **No IRC values:**
   - `ris_view_data` has no IRC columns;
   - `ris_trends_data` keeps the IRC columns, with only the category filled (Good / Poor / Fair).
 - **Trends thresholds:** taken from each silver row's `threshold_value`, so no `dlm_threshold_mapping` is needed.
-- **Ravelling optional:** new-format surveys have no `master_ravelling`. When no survey of the run has the file, it is read as an empty table (warning in the log) instead of stopping the run (`config.OPTIONAL_SILVER_TABLES`).
-- **Dropped surveys logged:** trends rows whose `pavement_type` is not in `KEEP_PAVEMENT_TYPES` are dropped as before, now with a WARNING listing the surveys.
+- **Ravelling optional:** new-format surveys have no `master_ravelling`. When the survey has no such file, it is read as an empty table (warning in the log) instead of stopping the run (`config.OPTIONAL_SILVER_TABLES`).
+- **Dropped surveys logged:** trends rows whose `pavement_type` is not in `KEEP_PAVEMENT_TYPES` are dropped, with a WARNING listing the surveys.
 
-| Command | Use it when | Writes |
+| Command | What it does, per survey | Writes |
 |---|---|---|
-| `ris-kpi run` | Full KPI creation (new survey data / silver tables) | everything below |
-| `ris-kpi status-update` | Only defect statuses changed in the DB (cases closed, assigned, ...) | silver with status, `intermediate_10m_data`, `ris_view_data` |
-| `ris-kpi sync-db-ids` | Manually, after every run: take `id` / `created_at` of rows already in the DB | `ris_view_data.csv`, `ris_trends_data.csv` in `Latest/` and in the newest `year=/month=/day=` folder |
-
-The tables are **updated, not rebuilt**: each run reads the newest saved copy of every table first and inserts /
-updates rows in it (see [New and existing surveys](#new-and-existing-surveys-scenario-1--2)).
+| `ris-kpi run` | ris_view + ris_trends from scratch, then sync-db-ids, then save | the survey's folder (every table), its log folder |
+| `ris-kpi sync-db-ids [--dry-run]` | sync-db-ids again on the saved files (e.g. after the DB export was refreshed) | `ris_view_data.csv`, `ris_trends_data.csv` of the survey's folder |
+| `python db_push/push_to_db.py [--dry-run false]` | all the listed surveys in one push (one transaction) | the DB; `push_<time>.log` in every survey's log folder |
 
 ## Where the data lives (`s3://dhms-new-stgae/...`)
 
 | | S3 location | Contents |
 |---|---|---|
-| in | `NSV/DHMS/DIC_Staging/Latest/` | DB tables from the DB export job: `dlm_defect_case`, `udm_defect_reference` (statuses), `master_upc_project`, `master_survey_system`, `survey_data_map`, `master_defect_type` (UPC filter, UPC lengths, DB id columns) |
-| in | `DHMS/NSV/Silver/` | silver tables (parquet), one folder per survey: `Zone=/Phase=/Cycle=/UPC=/dlm_kpi_new/` (see below) |
-| in + out | `DHMS/NSV/Gold/Processed_surveys/` (`Latest/` and `year=YYYY/month=MM/day=DD/`) | every output table: the 5 silver status tables (all UPCs stacked + `defect_reference_id`, `current_status`, `final_status`), `intermediate_10m_data.csv`, `ris_view_data.csv`, `ris_trends_data.csv` |
-| out | `DHMS/NSV/Gold/Processed_surveys/logs/` | one log file per run (see [Run logs](#run-logs)) |
+| in | `NSV/DHMS/DIC_Staging/Latest/` | DB tables from the DB export job: `dlm_defect_case`, `udm_defect_reference` (statuses), `master_upc_project`, `master_survey_system`, `survey_data_map`, `master_defect_type` (UPC filter, UPC lengths, DB id columns), `ris_view_kpi` / `ris_trends_kpi` (sync-db-ids) |
+| in | `DHMS/NSV/Silver/` | silver tables (parquet), one folder per survey: `Zone=/Phase=/Cycle=/UPC=/dlm_kpi_new/` |
+| out | `DHMS/NSV/Gold/Processed_surveys/Zone=/Phase=/Cycle=/UPC=/` | one folder per survey, every output table (see below) |
+| out | `DHMS/NSV/Gold/Processed_surveys/logs/<UPC>_P<phase>_C<cycle>_<zone>/` | one folder per survey, one log file per run (see [Run logs](#run-logs)) |
 
-Silver layout: every file named `<table>.csv`, `.parquet` or `.xlsx` in the scope's folders belongs to that table, and all of them are stacked (`common/silver.py`):
+### Output folders
+
+The same folder names as silver:
+
+```
+s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/
+├── Zone=A/Phase=1/Cycle=1/UPC=N_01001_03002_RJ/
+│   ├── master_roughness_parent.csv      # the 5 silver status tables: silver rows +
+│   ├── master_rutting_parent.csv        #   defect_reference_id, current_status, final_status
+│   ├── master_cracking_as_per_ca.csv
+│   ├── master_pothole.csv
+│   ├── master_ravelling.csv
+│   ├── intermediate_10m_data.csv
+│   ├── ris_view_data.csv                # pushed to ris_view_kpi
+│   └── ris_trends_data.csv              # pushed to ris_trends_kpi
+└── logs/
+    └── N_01001_03002_RJ_P1_C1_A/
+        ├── run_2026-12-02_101530.log
+        ├── push_dry-run_2026-12-02_103010.log
+        └── push_2026-12-02_104500.log
+```
+
+- **Run again:** a survey is always calculated from scratch, in an empty temporary folder; its files then **replace**
+  the files in its folder. Nothing of an earlier run is read. The DB ids are kept by sync-db-ids (the rows already in
+  the DB take their DB `id` / `created_at`), so the push updates them instead of inserting them again.
+- **A failed survey** (a step or sync-db-ids failed) saves nothing: its folder stays as it was. The next survey of the
+  list still runs.
+- **One time per survey run:** `created_at` / `updated_at` of new rows, and the log file name.
+
+## Survey list (`upc_to_run.csv`)
+
+```
+upc,cycle,phase,zone
+N/01001/03002/RJ,1,1,A
+N/01001/03003/RJ,1,1,A
+```
+
+- **Columns:** `upc`, `phase`, `cycle`, `zone`, in any order, one row per silver survey folder. Every cell must be
+  filled (one output folder and one log folder per survey).
+- **UPC form:** `/` or `_`; phase / cycle `1` or `1.0`. Duplicate rows are dropped.
+- **Other lists:** `ris-kpi run --upc-list other.csv`, `python db_push/push_to_db.py --upc-list other.csv`; one survey:
+  `ris-kpi run --zone A --phase 1 --cycle 1 --upc N/01001/03002/RJ`.
+- **Use the same list** for the run and the push: the push reads the folders of the listed surveys.
+
+Silver files: every file named `<table>.csv`, `.parquet` or `.xlsx` in the survey's folder (any depth) belongs to
+that table; per folder the `.parquet` is read when there is one (`common/silver.py`):
 
 ```
 DHMS/NSV/Silver/Zone=B/Phase=1/Cycle=1/UPC=N_01002_01001_GJ/dlm_kpi_new/master_cracking_10m.parquet
 ```
-
-**Run scope.** Which `Zone=` / `Phase=` / `Cycle=` / `UPC=` folders a run reads:
-Set in **`.env`** in the repository root, as shown in the settings section below.
-- **`CONSIDER_UPC_LIST=True`** (default): only the surveys listed in **`upc_to_run.csv`** in the repository root, or in the file named by `UPC_LIST_FILE`.
-  - Columns: `upc`, `phase`, `cycle`, `zone`, in any order, one row per survey folder.
-  - UPCs can be in `/` or `_` form.
-  - An empty cell means every folder of that level.
-- **`CONSIDER_UPC_LIST=False`:** every Zone / Phase / Cycle / UPC folder under `Silver/`.
-- **Command line overrides:**
-  - `--upc-list other.csv` reads another list.
-  - `--all-upcs` reads every folder.
-  - `--zone/--phase/--cycle/--upc` picks one survey; a level that isn't given means every folder.
-- **Log:** the first lines list the survey folders of the run.
-- **Missing files:** a listed survey with no file for a table is a warning in the log. A table with no file at all is an error.
-- **Listing:** only the folders fixed by the listed surveys are listed on S3.
-- **Other surveys:** a run reads and changes only the listed surveys' rows in the gold tables. Rows of other surveys saved there stay as they are.
 
 Tables used:
 - **Line defects:** `master_roughness_{parent,as_per_ca,child_10m}`, `master_rutting_{parent,as_per_ca,child_10m}`.
@@ -72,32 +99,16 @@ Tables used:
 **Reading the silver data:**
 - **Text values:** every column is read as text.
 - **Key columns:** upc is converted to the `/` form, phase and cycle to `2` (not `2.0`), and `detected_on` to yyyy-mm-dd. `Cement concrete` becomes `Cement Concrete`.
-- **Columns missing in some UPC files:** they stay empty, and the log names the file.
+- **Missing files:** a survey with no file for a table is an error (except `master_ravelling`, see above).
 
 **Permissions.** AWS access comes from boto3's usual chain: the EC2 instance role, or `aws configure` locally. No credentials are stored in the repo. The role needs:
-- **`DHMS/NSV/Silver/`:** `s3:GetObject` and **`s3:ListBucket`**, to find the UPC folders.
-- **`DHMS/NSV/Gold/Processed_surveys/`:** `s3:GetObject`, `s3:PutObject` and `s3:ListBucket`.
-  - Without ListBucket here, the `Latest/` copy is read instead of the newest dated copy. That still works, because every run writes both.
+- **`DHMS/NSV/Silver/`:** `s3:GetObject` and **`s3:ListBucket`**, to find the survey's files.
+- **`DHMS/NSV/Gold/Processed_surveys/`:** `s3:GetObject`, `s3:PutObject` (output files, logs).
 - **`NSV/DHMS/DIC_Staging/Latest/`:** `s3:GetObject`.
-
-> If the role cannot read the gold folder, S3 answers as if nothing was saved, so the run treats every survey as new.
-> After the first run on a new machine or role, check the log line `Surveys: ... in silver, ... in ris_view_data, ... new`.
-
-### Output folders
-
-```
-s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/
-├── year=2026/month=11/day=20/<table>.csv   # one folder per run date (a second run on the same day overwrites it)
-└── Latest/<table>.csv                       # copy of the newest run, overwritten by every run
-```
-
-- **Reading:** a step reads the **newest saved** copy of its table. That is the latest `year=/month=/day=` folder that has the file, or `Latest/` when there is no dated copy.
-- **Saving:** the step saves the changed table under the run date and in `Latest/`.
-- **Run time:** one run time is used for the whole run: the run-date folder, `created_at` and `updated_at`.
 
 ## Running on the EC2 instance (SSM console)
 
-Needs Python 3.9 or newer (tested on 3.11; on 3.9 run `pytest -q` once on the server first).
+Needs Python 3.9 or newer.
 
 ```bash
 sudo su
@@ -108,76 +119,77 @@ git pull
 python3 -m venv .venv                           # first time only
 source .venv/bin/activate
 pip install -e .
-nano .env                                       # settings: CONSIDER_UPC_LIST, UPC_LIST_FILE, ...
-nohup ris-kpi run > /dev/null 2>&1 &           # surveys of upc_to_run.csv; log: logs/run_<time>.log
-tail -f $(ls -t logs/run_*.log | head -1)       # follow the newest run log; Ctrl+C stops watching, not the run
+nano upc_to_run.csv                             # the surveys of this run
+nohup ris-kpi run > run.out 2>&1 &              # every listed survey, one after the other
+tail -f run.out                                 # follow it; Ctrl+C stops watching, not the run
 ```
 
-The run ends with a summary (`OK` / `FAILED` / `SKIPPED` per step); exit code 1 means something failed.
+The run ends with a summary (`OK` / `FAILED` per survey); exit code 1 means a survey failed. Then the push, for the
+same list (see `db_push/README.md`):
+
+```bash
+python db_push/push_to_db.py                    # dry run: check the INSERT / UPDATE counts
+python db_push/push_to_db.py --dry-run false    # write to the DB
+```
 
 ### Run logs
 
-Every run writes its own log file and copies it to S3 when it ends (also when it fails):
+One folder per survey, `logs/<UPC>_P<phase>_C<cycle>_<zone>/` in the repository root, one file per run of that survey.
+A run of several surveys writes one file per survey, each with only that survey's lines.
 
-| Command | Log file (`logs/` in the repository root) |
+| Command | Log file, e.g. in `logs/N_01001_03002_RJ_P1_C1_A/` |
 |---|---|
 | `ris-kpi run` | `run_2026-12-02_143005.log` |
 | `ris-kpi sync-db-ids --dry-run` / `ris-kpi sync-db-ids` | `sync-db-ids_dry-run_<time>.log` / `sync-db-ids_<time>.log` |
-| `python db_push/push_to_db.py` / `... --dry-run false` | `push_dry-run_<time>.log` / `push_<time>.log` |
-| (also `ris-view`, `ris-trends`, `status-update`) | `<command>_<time>.log` |
+| `python db_push/push_to_db.py` / `... --dry-run false` | `push_dry-run_<time>.log` / `push_<time>.log` (the same file in every listed survey's folder) |
 
-- **S3 copy:** `s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/logs/<same name>` (`LOG_S3_URI`). A failed copy is a warning only; the local file stays.
-- **Time:** the server's clock when the run starts (UTC on EC2).
-- The log still shows on the screen as before; the first and last lines name the log file.
+- **S3 copy:** `s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/logs/<same folder>/<same name>` (`LOG_S3_URI`), made when the survey ends, also when it failed. A failed copy is a warning only; the local file stays.
+- **Time:** the server's clock (UTC on EC2).
+- The log also shows on the screen; the first line of each survey names its log file.
 
 ## Settings (`.env`)
 
 Run settings live in `.env` in the repository root.
 - **Committed:** it holds the run settings and the `db_push` DB keys (`DB_HOST`, `DB_PASSWORD`, …). The DB keys are committed **empty**: fill them in on the server only and run `git update-index --skip-worktree .env` so they are never committed (see `db_push/README.md`).
 - **Editing:** use `nano .env` on the server. No reinstall is needed.
-- **Server edits and `git pull`:** if the repository's `.env` changed too, pull stops. Run `git checkout -- .env` to drop the local edit, or `git stash` then `git pull` then `git stash pop` to keep it.
+- **Server edits and `git pull`:** if the repository's `.env` changed too, pull stops. Back up `.env`, run `git update-index --no-skip-worktree .env` and `git checkout -- .env`, pull, then put the DB values back and set skip-worktree again.
 - **Defaults:** without `.env`, the defaults below apply.
-- **Environment variables:** one with the same name, such as `CONSIDER_UPC_LIST=False ris-kpi run`, wins over the `.env` value for that run.
+- **Environment variables:** one with the same name wins over the `.env` value for that run.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `RIS_KPI_STORAGE` | `s3` | `s3`: read and write S3 (EC2). `local`: `input_data/` and `output_data/` in the repository |
-| `CONSIDER_UPC_LIST` | `True` | `True`: only the surveys in `UPC_LIST_FILE`. `False`: every silver folder |
-| `UPC_LIST_FILE` | `upc_to_run.csv` | survey list (`upc`, `phase`, `cycle`, `zone`), relative to the repository root or absolute |
-| `KEEP_ROWS_WITHOUT_SURVEY_ID` | `True` in `.env` | `True`: rows without `survey_id` are kept with it empty and pushed as NULL (see [DB ids](#db-ids-of-existing-rows-ris-kpi-sync-db-ids)). `False`: `DROP_ROWS_WITHOUT_IDS` applies |
+| `CONSIDER_UPC_LIST` | `True` | must stay `True`: the surveys of `UPC_LIST_FILE` |
+| `UPC_LIST_FILE` | `upc_to_run.csv` | survey list (`upc`, `phase`, `cycle`, `zone`), relative to the repository root or absolute; read by `ris-kpi` and by `db_push` |
+| `KEEP_ROWS_WITHOUT_SURVEY_ID` | `True` in `.env` | `True`: rows without `survey_id` are kept with it empty and pushed as NULL (see [DB ids](#db-ids-of-existing-rows-sync-db-ids)). `False`: `DROP_ROWS_WITHOUT_IDS` applies |
 | `DROP_ROWS_WITHOUT_IDS` | `True` | `ris_view_data` and `ris_trends_data` rows with an empty `upc_id`, `survey_id` or `survey_source_id`. `True`: dropped. `False`: kept with the empty ids. Logged either way |
-| `S3_DB_TABLES_DIR` | the current DB export folder | input: DB tables (`dlm_defect_case`, `udm_defect_reference`, `master_upc_project`, ...) |
+| `S3_DB_TABLES_DIR` | the current DB export folder | input: DB tables (`dlm_defect_case`, `udm_defect_reference`, `master_upc_project`, ..., `ris_view_kpi`, `ris_trends_kpi`) |
 | `S3_SILVER_INPUT_DIR` | `s3://dhms-new-stgae/DHMS/NSV/Silver` | input: silver tables, `Zone=/Phase=/Cycle=/UPC=` folders |
-| `S3_GOLD_OUTPUT_DIR` | the current gold folder | output: every table in `year=/month=/day=/` and `Latest/`; the newest copy is read back on the next run, so a new folder means a fresh start. `db_push` reads `<S3_GOLD_OUTPUT_DIR>/Latest/` |
-| `LOG_DIR` | `logs` | folder of the run logs, relative to the repository root or absolute |
-| `LOG_S3_URI` | `s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/logs` | every run log is copied here when the run ends (S3 runs only; empty = not copied) |
+| `S3_GOLD_OUTPUT_DIR` | `s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys` | output: one `Zone=/Phase=/Cycle=/UPC=` folder per survey; `db_push` reads the same folders |
+| `LOG_DIR` | `logs` | folder of the run logs (one sub-folder per survey), relative to the repository root or absolute |
+| `LOG_S3_URI` | `s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/logs` | every log is copied to `<LOG_S3_URI>/<survey folder>/` (S3 runs only; empty = not copied) |
 | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_SCHEMA` | empty, `5432`, `public` | `db_push` credentials, filled in on the server only (see `db_push/README.md`) |
 
-The first log line shows the settings used, for example `Settings: .../.env | RIS_KPI_STORAGE=s3 | CONSIDER_UPC_LIST=True | ...`.
+Each survey's log starts with the settings used, for example `Settings: .../.env | RIS_KPI_STORAGE=s3 | ...`.
 
 ## Commands
 
 ```bash
-ris-kpi run                      # ris_view -> ris_trends, for upc_to_run.csv (or every folder: CONSIDER_UPC_LIST=False in .env)
-ris-kpi run --upc-list other.csv # the surveys of another CSV (upc, phase, cycle, zone)
-ris-kpi run --all-upcs           # every Zone / Phase / Cycle / UPC folder
-ris-kpi run --zone B --phase 1 --cycle 1 --upc N/01002/01001/GJ   # one survey folder
-ris-kpi run --keep-going         # still run ris_trends when ris_view fails
-ris-kpi status-update            # only defect statuses changed: the RIS view (scenario 2, or 1 when a survey is new)
-ris-kpi ris-view --step view     # single steps (silver-status, intermediate, view), UPDATE mode for all surveys
-ris-kpi ris-trends
-ris-kpi sync-db-ids --dry-run    # after a run: report which rows get the DB id / created_at
-ris-kpi sync-db-ids              # copy them and save
+ris-kpi run                         # every survey of upc_to_run.csv: calculate, sync-db-ids, save
+ris-kpi run --upc-list other.csv    # the surveys of another CSV (upc, phase, cycle, zone)
+ris-kpi run --zone A --phase 1 --cycle 1 --upc N/01001/03002/RJ   # one survey (all four)
+ris-kpi sync-db-ids --dry-run       # saved survey folders: report which rows would take a DB id / created_at
+ris-kpi sync-db-ids                 # copy them and save (same survey options as run)
 ```
 
 ## Steps
 
-| Step | Reads | Writes (gold folder) |
+| Step | Reads | Writes (the survey's folder) |
 |---|---|---|
-| `ris_view` 1. `silver-status` | the 5 status tables (silver), newest saved silver status, `dlm_defect_case` / `udm_defect_reference` (UPDATE only) | `master_roughness_parent`, `master_rutting_parent`, `master_ravelling`, `master_pothole`, `master_cracking_as_per_ca` (+ status columns) |
-| `ris_view` 2. `intermediate` | silver `*_as_per_ca` / `*_child_10m` / `master_cracking_10m`, newest saved silver status (parent breach flags, statuses), `master_upc_project` | `intermediate_10m_data.csv` |
-| `ris_view` 3. `view` | newest saved silver status (counts), newest saved `intermediate_10m_data` (lengths), `master_upc_project`, `master_survey_system`, `survey_data_map`, `master_defect_type`, newest saved `ris_view_data` | `ris_view_data.csv` |
-| `ris_trends` | silver `master_roughness_parent` / `master_rutting_parent`, `master_upc_project`, `master_survey_system`, `survey_data_map`, newest saved `ris_trends_data` | `ris_trends_data.csv` (rows of new surveys appended) |
+| `ris_view` 1. `silver-status` | the 5 status tables (silver), silver status of this run, `dlm_defect_case` / `udm_defect_reference` (UPDATE only) | `master_roughness_parent`, `master_rutting_parent`, `master_ravelling`, `master_pothole`, `master_cracking_as_per_ca` (+ status columns) |
+| `ris_view` 2. `intermediate` | silver `*_as_per_ca` / `*_child_10m` / `master_cracking_10m`, silver status of this run (parent breach flags, statuses), `master_upc_project` | `intermediate_10m_data.csv` |
+| `ris_view` 3. `view` | silver status of this run (counts), `intermediate_10m_data` of this run (lengths), `master_upc_project`, `master_survey_system`, `survey_data_map`, `master_defect_type` | `ris_view_data.csv` |
+| `ris_trends` | silver `master_roughness_parent` / `master_rutting_parent`, `master_upc_project`, `master_survey_system`, `survey_data_map` | `ris_trends_data.csv` |
 
 ### 1. Silver status (`ris_view/status.py`)
 - **Lookup:**
@@ -252,66 +264,58 @@ One row per survey, defect type (plus `Total`), pavement group and status (`open
 - **DB ids:** `upc_id`, `survey_source_id`, `survey_id` as above, and `id` = uuid4. Rows without one of the three DB ids are dropped.
 - **Columns:** the same as the old `ris_trends_data` (`zone` / `source_system` are not written).
 
-## New and existing surveys (scenario 1 / 2)
+## One survey run (scenario 1)
 
-A survey is one `upc` + `phase` + `cycle` + `defect_detected_on`. The RIS view compares the surveys in the silver status tables with the surveys in `Latest/ris_view_data.csv`.
+The RIS view was written for incremental runs (insert new surveys, update existing ones). Here every survey starts in
+an empty folder, so it is always **scenario 1** (`ris_view/pipeline.py`):
 
-**Scenario 1: some surveys are new.**
-1. **INSERT, for the new surveys only:**
-   - silver status: every row `Open`, with no DB lookup;
-   - `intermediate_10m_data` rows of those surveys;
-   - `ris_view_data` rows, with `created_at` = `updated_at` = run time.
-2. **Then UPDATE for all surveys**, as in scenario 2.
+1. **INSERT:** silver status every row `Open` (no DB lookup), `intermediate_10m_data`, `ris_view_data` rows with
+   `created_at` = `updated_at` = run time.
+2. **UPDATE:** the statuses from `udm_defect_reference` / `dlm_defect_case` are put on the rows just written; the
+   counts / affected lengths of `ris_view_data` follow.
 
-**Scenario 2: no new survey.** Every step is calculated for every survey and only updates rows of the newest saved table. No row is added or removed.
-
-| Table | Row key | Updated columns |
+| Table | Row key of the UPDATE | Updated columns |
 |---|---|---|
 | silver status | `id` + `upc` + `phase` + `cycle` + `detected_on` | `defect_reference_id`, `current_status`, `final_status`, only on rows with a DB case |
 | `intermediate_10m_data` | `upc` + `zone` + `phase` + `cycle` + `source_system` + `defect_detected_on` + `lane` + `start_chainage` + `end_chainage` | `roughness_status`, `rutting_status`, `cracking_status`, `total_status` |
-| `ris_view_data` | `survey_id` + `survey_source_id` + `upc_id` + `defect_type` + `pavement_type` + `status` | `total_defects_ca`, `affected_length_ca_m`, `affected_length_ca_km`; `updated_at` = run time on rows whose values changed |
+| `ris_view_data` | `survey_id` + `survey_source_id` + `upc_id` + `defect_type` + `pavement_type` + `status` | `total_defects_ca`, `affected_length_ca_m`, `affected_length_ca_km` |
 
-- **Missing `survey_id`:** a survey whose rows are dropped (e.g. no `survey_data_map` row yet) never reaches `ris_view_data`. It counts as new on every run until the id is found, and its silver status / intermediate rows are replaced each time, never doubled.
-- **`ris_trends_data`** is append-only:
-  - only surveys that aren't in it yet are calculated and appended;
-  - rows already saved are never changed.
-- **Rebuild from scratch:** delete the saved copies (the dated folders and `Latest/`).
+`ris_trends_data` is calculated for the survey (`ris_trends/`) and written whole.
 
-## DB ids of existing rows (`ris-kpi sync-db-ids`)
+## DB ids of existing rows (sync-db-ids)
 
-Run it by hand after every `ris-kpi run`. It compares two sets of tables:
-- **run_data:** the newest `ris_view_data` / `ris_trends_data`;
+Part of `ris-kpi run` (after the calculation, before saving); `ris-kpi sync-db-ids` runs it again on the saved folders.
+It compares, per survey:
+- **run_data:** the survey's `ris_view_data` / `ris_trends_data`;
 - **kpi_data:** the DB exports `ris_view_kpi` / `ris_trends_kpi` in `NSV/DHMS/DIC_Staging/Latest/`.
 
-A run_data row whose key matches a kpi_data row takes that row's `id` and `created_at`.
-
-**Old surveys without a `survey_id`** (`KEEP_ROWS_WITHOUT_SURVEY_ID=True`):
-- `ris-kpi run` keeps the rows of a survey with no `survey_id` in the DB (`survey_data_map` / `wfm_survey_schedule`), with `survey_id` empty. Rows without `upc_id` or `survey_source_id` are still dropped.
-- The push writes the empty `survey_id` as NULL. A dummy id is not possible: in the DB `survey_id` is a `uuid` with a foreign key to `wfm_survey_schedule`.
-- `sync-db-ids` matches an empty `survey_id` with the DB's NULL, so after the first push these rows are found again on the other key columns and later pushes update them.
-
-Two copies of each table are synced, each on its own rows, and overwritten in place with the same names:
-- **`Latest/`:** the copy that `db_push` reads.
-- **The newest `year=/month=/day=` copy:** the one the next `ris-kpi run` reads, so the DB ids carry into the next run.
-
-Older dated copies are history and are not touched.
+A run_data row whose key matches a kpi_data row takes that row's `id` and `created_at`, so the push UPDATEs it
+instead of inserting a second row. Rows without a match keep their own new `id` (INSERT). The files are overwritten in
+place with the same names.
 
 | Table | Key |
 |---|---|
 | `ris_view_data` | `survey_source_id`, `upc_id`, `defect_detected_on`, `survey_id`, `defect_type_id`, `status` |
 | `ris_trends_data` | `upc_id`, `survey_id`, `survey_source_id`, `defect_detected_on`, `pavement_type`, `roughness_ca_category`, `roughness_irc_category`, `rutting_ca_category`, `rutting_irc_category` |
 
-The DB push (`db_push/`, see its README) reads `DHMS/NSV/Gold/Processed_surveys/Latest/`. Columns the CSV doesn't have, such as the IRC columns of `ris_view_kpi`, are skipped.
+- **Previous run first:** before the DB sync, the new files take `id` / `created_at` of the survey's previous run
+  (the files in its folder, same key). A survey pushed and run again before the DB export has the pushed rows still
+  keeps its ids, so the push updates those rows instead of inserting them a second time. The DB sync runs after it
+  and wins.
+- **Old surveys without a `survey_id`** (`KEEP_ROWS_WITHOUT_SURVEY_ID=True`):
+  - `ris-kpi run` keeps the rows of a survey with no `survey_id` in the DB (`survey_data_map` / `wfm_survey_schedule`), with `survey_id` empty. Rows without `upc_id` or `survey_source_id` are still dropped.
+  - The push writes the empty `survey_id` as NULL. A dummy id is not possible: in the DB `survey_id` is a `uuid` with a foreign key to `wfm_survey_schedule`.
+  - sync-db-ids matches an empty `survey_id` with the DB's NULL, so after the first push these rows are found again on the other key columns and later pushes update them.
+
+The DB push (`db_push/`, see its README) reads the survey folders of the list. Columns the CSV doesn't have, such as the IRC columns of `ris_view_kpi`, are skipped.
 
 ## Local runs
 
 Set `RIS_KPI_STORAGE=local` to use folders in the repository instead of S3:
 - **Inputs:**
-  - `input_data/silver_data/`: the same UPC-folder layout as on S3;
+  - `input_data/silver_data/`: the same survey-folder layout as on S3;
   - `input_data/raw_db_tables/`: flat `<table>.csv`, or `<table>/<YYYY>/<MM>/<DD>/<table>.csv` snapshots.
-- **Outputs:**
-  - `output_data/silver_data_with_status/`;
-  - `output_data/output_kpi_data/` (`intermediate_10m_data`, `ris_view_data`, `ris_trends_data`), with `year=/month=/day=` and `latest/`.
+- **Output:** `output_data/Processed_surveys/Zone=/Phase=/Cycle=/UPC=/`.
 
 Unit tests (`pytest`) use an in-memory S3 stand-in and need no AWS access.
 
@@ -319,21 +323,23 @@ Unit tests (`pytest`) use an in-memory S3 stand-in and need no AWS access.
 
 ```
 ├── pyproject.toml              # dependencies, `ris-kpi` command, pytest settings
+├── upc_to_run.csv              # the surveys of the next run / push
 ├── src/ris_kpi/
-│   ├── cli.py, pipelines.py    # ris-kpi command, run_full
+│   ├── cli.py, pipelines.py    # ris-kpi command (one survey at a time), run_full (ris_view -> ris_trends)
 │   ├── config.py               # all settings (S3 locations at the top)
-│   ├── common/                 # silver.py (UPC folders -> one table), io.py, s3.py, storage.py (dated / latest
-│   │                           # folders), db_tables.py, db_ids.py, keys.py, logging.py, run_log.py (run logs)
+│   ├── common/                 # surveys.py (one survey: folders, run, save), silver.py (survey list, silver files),
+│   │                           # storage.py (<folder>/<table>.csv), run_log.py (log per survey), io.py, s3.py,
+│   │                           # db_tables.py, db_ids.py, keys.py, logging.py
 │   ├── ris_view/
 │   │   ├── pipeline.py         # scenario 1 / 2, runs the three steps (INSERT / UPDATE)
-│   │   ├── incremental.py      # new / existing surveys, INSERT / UPDATE of a saved table
+│   │   ├── incremental.py      # INSERT / UPDATE of a saved table
 │   │   ├── silver_status.py    # step 1   <- status.py
 │   │   ├── intermediate.py     # step 2   <- intermediate_10m.py
 │   │   ├── view.py             # step 3   <- view_table.py, db_ids.py, project_master.py
 │   │   └── loaders.py
 │   ├── ris_trends/             # pipeline.py, loaders.py, kpi_metrics.py, categories.py, db_ids.py, append.py, spark.py
-│   └── tools/db_ids_sync.py    # ris-kpi sync-db-ids
-├── db_push/                    # standalone DB push (dry run / live)
-├── logs/                       # run logs (not in git; copied to Gold/logs/ on S3)
+│   └── tools/db_ids_sync.py    # sync-db-ids
+├── db_push/                    # standalone DB push of the listed surveys (dry run / live)
+├── logs/                       # run logs, one folder per survey (not in git; copied to S3)
 └── tests/
 ```
