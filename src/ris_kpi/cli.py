@@ -55,10 +55,19 @@ def apply_scope(args):
 
 def log_settings():
     from ris_kpi import config
-    log.info("Settings: %s | RIS_KPI_STORAGE=%s | DROP_ROWS_WITHOUT_IDS=%s | SURVEY_ID_FALLBACK=%s | "
-             "KEEP_ROWS_WITHOUT_SURVEY_ID=%s",
+    log.info("Settings: %s | RIS_KPI_STORAGE=%s | KEEP_ROWS_WITHOUT_UPC_ID=%s | KEEP_ROWS_WITHOUT_DEFECT_TYPE_ID=%s | "
+             "KEEP_ROWS_WITHOUT_SURVEY_ID=%s | KEEP_ROWS_WITHOUT_SURVEY_SOURCE_ID=%s | survey_id from wfm_survey_schedule "
+             "('Survey Final Approved')",
              config.ENV_FILE if config.ENV_FILE_FOUND else f"no {config.ENV_FILE} (defaults)", config.STORAGE,
-             config.DROP_ROWS_WITHOUT_IDS, config.SURVEY_ID_FALLBACK, config.KEEP_ROWS_WITHOUT_SURVEY_ID)
+             config.KEEP_ROWS_WITHOUT_UPC_ID, config.KEEP_ROWS_WITHOUT_DEFECT_TYPE_ID, config.KEEP_ROWS_WITHOUT_SURVEY_ID,
+             config.KEEP_ROWS_WITHOUT_SURVEY_SOURCE_ID)
+    if config.OLD_DROP_SETTING:
+        log.warning("DROP_ROWS_WITHOUT_IDS=%s in .env is no longer read: use KEEP_ROWS_WITHOUT_UPC_ID / "
+                    "_DEFECT_TYPE_ID / _SURVEY_ID / _SURVEY_SOURCE_ID", config.OLD_DROP_SETTING)
+    if config.OLD_SURVEY_ID_FALLBACK:
+        log.warning("SURVEY_ID_FALLBACK=%s in .env is no longer read: survey_id always comes from wfm_survey_schedule "
+                    "(upc + survey_phase + survey_cycle, current_status 'Survey Final Approved')",
+                    config.OLD_SURVEY_ID_FALLBACK)
     log.info("Paths: DB tables %s | silver %s | output %s", config.DB_TABLES_DIR, config.SILVER_INPUT_DIR,
              config.GOLD_OUTPUT_DIR)
 

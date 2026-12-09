@@ -19,11 +19,11 @@ def _rows():
 def test_run_keeps_rows_without_survey_id_only_with_the_setting(monkeypatch):
     for module in (view_db_ids, trends_db_ids):
         monkeypatch.setattr(config, "KEEP_ROWS_WITHOUT_SURVEY_ID", True)
-        kept = module.drop_rows_without_ids(_rows(), drop=True)
+        kept = module.drop_rows_without_ids(_rows())
         assert kept["upc"].tolist() == ["N/1", "N/2"]                 # N/3 has no upc_id -> still dropped
         assert kept["survey_id"].isna().tolist() == [False, True]     # stays empty (NULL in the DB)
         monkeypatch.setattr(config, "KEEP_ROWS_WITHOUT_SURVEY_ID", False)
-        assert module.drop_rows_without_ids(_rows(), drop=True)["upc"].tolist() == ["N/1"]
+        assert module.drop_rows_without_ids(_rows())["upc"].tolist() == ["N/1"]
 
 
 def view(survey_ids, ids, created, upc_ids=None):

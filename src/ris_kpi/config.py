@@ -7,11 +7,11 @@ An environment variable of the same name wins over the .env value; without .env 
                       local: input_data/ and output_data/ in the repository — development without AWS access
   CONSIDER_UPC_LIST   True (default): only the surveys of UPC_LIST_FILE; False: every silver folder
   UPC_LIST_FILE       the survey list, relative to the repository root (default upc_to_run.csv) or absolute
-  DROP_ROWS_WITHOUT_IDS  True (default): ris_view_data / ris_trends_data rows with an empty upc_id / survey_id /
-                      survey_source_id are dropped (logged); False: they are kept with the empty ids (logged)
-  SURVEY_ID_FALLBACK  True (default): one upc + phase + cycle with several survey_schedule_ids in survey_data_map ->
-                      the id picked by wfm_survey_schedule (same upc; current_status 'Survey Final Approved', else
-                      'Validation in Progress'); False: survey_id left empty for it (common/db_ids.survey_id_lookup)
+  KEEP_ROWS_WITHOUT_UPC_ID / _DEFECT_TYPE_ID / _SURVEY_ID / _SURVEY_SOURCE_ID
+                      ris_view_data / ris_trends_data rows with that DB id empty: True = kept (id empty), False =
+                      dropped; logged either way (common/id_rules.py). Defaults: only DEFECT_TYPE_ID True
+  survey_id           always from wfm_survey_schedule: id of the row with the same upc + survey_phase + survey_cycle and
+                      current_status 'Survey Final Approved' (common/db_ids.survey_id_lookup; survey_data_map not read)
 
 AWS credentials are not set here: boto3 finds them itself (the EC2 instance role, or `aws configure` locally).
 """
@@ -66,7 +66,7 @@ def env_s3(name, default):
 if STORAGE == "s3":
     # Locations, set in .env (an empty or missing key = the default here):
     #   S3_DB_TABLES_DIR     input: DB tables written by the DB export job (dlm_defect_case, udm_defect_reference,
-    #                        master_upc_project, master_survey_system, survey_data_map, master_defect_type) - <table>.csv
+    #                        master_upc_project, master_survey_system, wfm_survey_schedule, master_defect_type) - <table>.csv
     #   S3_SILVER_INPUT_DIR  input: silver tables, one folder per survey (common/silver.py):
     #                        <dir>/Zone=B/Phase=1/Cycle=1/UPC=N_01002_01001_GJ/dlm_kpi_new/<table>.parquet
     #   S3_GOLD_OUTPUT_DIR   output: one folder per survey, like silver (common/surveys.py):
@@ -99,18 +99,28 @@ SILVER_STATUS_ROOT = INTERMEDIATE_ROOT = KPI_OUTPUT_ROOT = GOLD_OUTPUT_DIR
 # Command line overrides (cli.py): --upc-list FILE, --zone/--phase/--cycle/--upc (one survey, all four given).
 CONSIDER_UPC_LIST = env_bool("CONSIDER_UPC_LIST", True)
 UPC_LIST_FILE = ROOT_DIR / (os.getenv("UPC_LIST_FILE") or "upc_to_run.csv").strip()   # an absolute path stays as is
-# ris_view_data and ris_trends_data: True = rows with an empty upc_id / survey_id / survey_source_id are dropped,
-# False = kept with the empty ids (logged either way). Set in .env.
-DROP_ROWS_WITHOUT_IDS = env_bool("DROP_ROWS_WITHOUT_IDS", True)
-# survey_id (ris_view_data, ris_trends_data) when survey_data_map has several survey_schedule_ids for one
-# upc + phase + cycle: True = pick one by wfm_survey_schedule (same upc; current_status 'Survey Final Approved', else
-# 'Validation in Progress'; wfm_survey_schedule is then read from DB_TABLES_DIR), False = leave it empty. Set in .env.
-SURVEY_ID_FALLBACK = env_bool("SURVEY_ID_FALLBACK", True)
-# Old surveys without a survey_id in the DB (survey_data_map / wfm_survey_schedule). Set in .env.
+# ris_view_data and ris_trends_data rows with an empty DB id, one setting per id (common/id_rules.py; set in .env):
+# True = kept with the id empty (pushed as NULL), False = dropped; logged either way.
+#   KEEP_ROWS_WITHOUT_UPC_ID            upc_id (master_upc_project). Also the UPC filter: False = UPCs not in
+#                                       master_upc_project are left out (FILTER_BY_PROJECT_MASTER), True = kept with
+#                                       empty upc_id and empty UPC lengths
+#   KEEP_ROWS_WITHOUT_DEFECT_TYPE_ID    defect_type_id (master_defect_type; ris_view_data only, Total rows have none)
+#   KEEP_ROWS_WITHOUT_SURVEY_ID         survey_id (wfm_survey_schedule, 'Survey Final Approved'); see below
+#   KEEP_ROWS_WITHOUT_SURVEY_SOURCE_ID  survey_source_id (master_survey_system)
+KEEP_ROWS_WITHOUT_UPC_ID = env_bool("KEEP_ROWS_WITHOUT_UPC_ID", False)
+KEEP_ROWS_WITHOUT_DEFECT_TYPE_ID = env_bool("KEEP_ROWS_WITHOUT_DEFECT_TYPE_ID", True)
+KEEP_ROWS_WITHOUT_SURVEY_SOURCE_ID = env_bool("KEEP_ROWS_WITHOUT_SURVEY_SOURCE_ID", False)
+# DROP_ROWS_WITHOUT_IDS (the earlier single setting) is no longer read: a value still in .env is reported (cli.py)
+OLD_DROP_SETTING = (os.getenv("DROP_ROWS_WITHOUT_IDS") or "").strip()
+# survey_id (ris_view_data, ris_trends_data): wfm_survey_schedule.id of the row with the same upc + survey_phase +
+# survey_cycle and current_status 'Survey Final Approved' (common/db_ids.survey_id_lookup). survey_data_map is not
+# read. SURVEY_ID_FALLBACK (the earlier survey_data_map tie-break) is no longer read: a value in .env is reported (cli.py)
+OLD_SURVEY_ID_FALLBACK = (os.getenv("SURVEY_ID_FALLBACK") or "").strip()
+# Surveys without a 'Survey Final Approved' row in wfm_survey_schedule. Set in .env.
 #   True  = `ris-kpi run` keeps their rows with an empty survey_id (upc_id / survey_source_id still required); the
 #           push writes it as NULL (the DB column is a uuid with a foreign key to wfm_survey_schedule: no dummy id).
 #           sync-db-ids matches an empty survey_id with the DB's NULL, so a later push updates those rows
-#   False = rows without survey_id follow DROP_ROWS_WITHOUT_IDS
+#   False = rows without survey_id are dropped
 KEEP_ROWS_WITHOUT_SURVEY_ID = env_bool("KEEP_ROWS_WITHOUT_SURVEY_ID", False)
 # Set at run time from the settings above (list of {"Zone", "Phase", "Cycle", "UPC"}); None = not resolved yet
 SILVER_SCOPE = None
@@ -154,11 +164,12 @@ class RisView:
     SILVER_INPUT_DIR = SILVER_INPUT_DIR
     # DB tables, read from DB_TABLES_DIR on every run (kept up to date there by the DB export job):
     # STATUS_DB_TABLES (silver-status step, UPDATE only) and master_upc_project / master_survey_system /
-    # survey_data_map / master_defect_type (view step: UPC filter, UPC lengths, DB id columns)
+    # wfm_survey_schedule / master_defect_type (view step: UPC filter, UPC lengths, DB id columns)
     DB_TABLES_DIR = DB_TABLES_DIR
     STATUS_DB_TABLES = ["dlm_defect_case", "udm_defect_reference"]
-    # True = keep only UPCs present in master_upc_project (intermediate + view steps)
-    FILTER_BY_PROJECT_MASTER = True
+    # True = keep only UPCs present in master_upc_project (intermediate + view steps): upc_id and the UPC lengths
+    # (upc_length_km / upc_lane_length_km) come from it. Follows KEEP_ROWS_WITHOUT_UPC_ID (.env)
+    FILTER_BY_PROJECT_MASTER = not KEEP_ROWS_WITHOUT_UPC_ID
 
     # --- Status ---
     # Silver tables that get defect_reference_id / current_status / final_status, and their
@@ -182,10 +193,7 @@ class RisView:
     }
 
     # --- ris_view_data ---
-    # True = rows with an empty upc_id / survey_id / survey_source_id are dropped (logged); from .env
-    DROP_ROWS_WITHOUT_IDS = DROP_ROWS_WITHOUT_IDS
-    # Several survey_schedule_ids for one upc + phase + cycle: True = pick by wfm_survey_schedule; from .env
-    SURVEY_ID_FALLBACK = SURVEY_ID_FALLBACK
+    # Rows with an empty DB id: KEEP_ROWS_WITHOUT_<ID> (.env, common/id_rules.py)
 
     # --- Output (file names without .csv) ---
     # <root>/<name>.csv (common/storage.py); the roots are set per survey (common/surveys.py)
@@ -211,14 +219,11 @@ class RisTrends:
     RUTTING_TABLE = RUTTING_TABLES["parent"]
     # pci_value = mean pci of this table (master_roughness_parent and master_rutting_parent carry the same pci)
     PCI_TABLE = ROUGHNESS_TABLES["parent"]
-    # True = keep only UPCs present in master_upc_project
-    FILTER_BY_PROJECT_MASTER = True
-    # DB tables: master_upc_project (UPC filter + upc_id), master_survey_system / survey_data_map (DB id columns)
+    # True = keep only UPCs present in master_upc_project (upc_id). Follows KEEP_ROWS_WITHOUT_UPC_ID (.env)
+    FILTER_BY_PROJECT_MASTER = not KEEP_ROWS_WITHOUT_UPC_ID
+    # DB tables: master_upc_project (UPC filter + upc_id), master_survey_system / wfm_survey_schedule (DB id columns)
     DB_TABLES_DIR = DB_TABLES_DIR
-    # True = rows with an empty upc_id / survey_id / survey_source_id are dropped (logged); from .env
-    DROP_ROWS_WITHOUT_IDS = DROP_ROWS_WITHOUT_IDS
-    # Several survey_schedule_ids for one upc + phase + cycle: True = pick by wfm_survey_schedule; from .env
-    SURVEY_ID_FALLBACK = SURVEY_ID_FALLBACK
+    # Rows with an empty DB id: KEEP_ROWS_WITHOUT_<ID> (.env, common/id_rules.py)
     # True = every survey of the run's silver scope is calculated again and replaces its saved rows (id / created_at
     # kept, updated_at = this run), so a re-run survey gets fresh values. False = only surveys not saved yet (append).
     # From .env RIS_TRENDS_REFRESH_SURVEYS

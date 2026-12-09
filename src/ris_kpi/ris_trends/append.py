@@ -8,7 +8,7 @@ update, unlike ris_view_data). The result is saved as <root>/ris_trends_data.csv
 
     no saved ris_trends_data -> every silver survey is new (the table is built from scratch)
     no new survey            -> nothing to calculate, nothing is written (also when every new survey's rows are
-                                dropped for a missing id, e.g. no survey_data_map row yet: tried again next run)
+                                dropped for a missing id, e.g. no wfm_survey_schedule row yet: tried again next run)
 
 Every ris_trends calculation is per survey (kpi_metrics / categories GRAIN, pci CHAINAGE_GRAIN), so filtering the
 silver tables first gives the same rows as building every survey and keeping the new ones.

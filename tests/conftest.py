@@ -13,8 +13,12 @@ def every_silver_folder(monkeypatch):
     """Tests do not depend on the repository's upc_to_run.csv: the run scope is every folder unless a test sets it."""
     monkeypatch.setattr(config, "CONSIDER_UPC_LIST", False)
     monkeypatch.setattr(config, "SILVER_SCOPE", None)
-    # nor on the repository's .env: rows without survey_id dropped unless a test sets it (test_empty_survey_id.py)
+    # nor on the repository's .env: the KEEP_ROWS_WITHOUT_<ID> defaults (only rows without defect_type_id kept)
+    # unless a test sets them (test_empty_survey_id.py, test_db_ids.py)
+    monkeypatch.setattr(config, "KEEP_ROWS_WITHOUT_UPC_ID", False)
+    monkeypatch.setattr(config, "KEEP_ROWS_WITHOUT_DEFECT_TYPE_ID", True)
     monkeypatch.setattr(config, "KEEP_ROWS_WITHOUT_SURVEY_ID", False)
+    monkeypatch.setattr(config, "KEEP_ROWS_WITHOUT_SURVEY_SOURCE_ID", False)
 
 
 class FakeS3:

@@ -57,9 +57,8 @@ def survey_source_lookup(master_survey_system, id_col):
     return dedup(lk.dropna(subset=["system_code"]), ["system_code"], "master_survey_system")
 
 
-# survey_id for one upc + phase + cycle with several survey_schedule_ids (SURVEY_ID_FALLBACK=True): the
-# wfm_survey_schedule row (id = survey_schedule_id, same upc) with the first current_status of this list
-SURVEY_STATUS_PRIORITY = ["Survey Final Approved", "Validation in Progress"]
+# survey_id: wfm_survey_schedule.id of the row with the same upc + survey_phase + survey_cycle and this current_status
+SURVEY_ID_STATUS = "Survey Final Approved"
 SURVEY_ID_KEYS = ["_upc", "_phase", "_cycle"]
 
 
@@ -123,85 +122,39 @@ def _apply_overrides(lookup):
     return pd.concat([lookup[keep.to_numpy()], over], ignore_index=True)
 
 
-def survey_id_lookup(survey_data_map, wfm_survey_schedule=None, fallback=False):
-    """_upc / _phase / _cycle -> survey_id; SURVEY_ID_OVERRIDE (env) first, then survey_data_map below."""
-    return _apply_overrides(_survey_map_lookup(survey_data_map, wfm_survey_schedule, fallback))
+def survey_id_lookup(wfm_survey_schedule):
+    """_upc / _phase / _cycle -> survey_id; SURVEY_ID_OVERRIDE (env) first, then wfm_survey_schedule below."""
+    return _apply_overrides(_schedule_lookup(wfm_survey_schedule))
 
 
-def _survey_map_lookup(survey_data_map, wfm_survey_schedule=None, fallback=False):
-    """_upc / _phase / _cycle -> survey_id (survey_data_map.survey_schedule_id); survey_date is not used.
+_SURVEY_LABELS = {"_upc": "upc", "_phase": "survey_phase", "_cycle": "survey_cycle", "survey_id": "id"}
 
-    One survey_schedule_id for the upc + phase + cycle (repeated rows count once) -> that id.
-    Several different ids:
-      fallback=False -> no survey_id (logged)
-      fallback=True  -> the ids are looked up in wfm_survey_schedule (id = survey_schedule_id) and kept only when
-                        wfm_survey_schedule.upc is the same UPC; of those, the one whose current_status is
-                        'Survey Final Approved', else the one with 'Validation in Progress'. No such id, or several
-                        ids with the same chosen status -> no survey_id (logged).
-    """
+
+def _schedule_lookup(wfm_survey_schedule):
+    """_upc / _phase / _cycle -> survey_id = wfm_survey_schedule.id, from the rows whose current_status is
+    SURVEY_ID_STATUS ('Survey Final Approved', case / spaces ignored), matched on upc + survey_phase + survey_cycle.
+    survey_data_map is not used. Repeated rows with the same id count once; several different ids for one
+    upc + phase + cycle -> no survey_id for it (logged)."""
     keys = SURVEY_ID_KEYS
+    wfm = wfm_survey_schedule
+    status = wfm["current_status"].astype("string").str.strip().str.lower()
+    approved = (status == SURVEY_ID_STATUS.lower()).fillna(False).astype(bool).to_numpy()
+    wfm = wfm[approved]
     lk = pd.DataFrame({
-        "_upc": upc_slash(survey_data_map["upc"]),
-        "_phase": key_text(survey_data_map["phase"]),
-        "_cycle": key_text(survey_data_map["cycle"]),
-        "survey_id": survey_data_map["survey_schedule_id"].astype("string").str.strip().replace("", pd.NA),
+        "_upc": upc_slash(wfm["upc"].astype("string").str.strip()),
+        "_phase": key_text(wfm["survey_phase"]),
+        "_cycle": key_text(wfm["survey_cycle"]),
+        "survey_id": wfm["id"].astype("string").str.strip().replace("", pd.NA),
     }).dropna(subset=keys + ["survey_id"]).drop_duplicates()
+    log.info("wfm_survey_schedule: %s / %s rows with current_status '%s' -> %s upc + phase + cycle with a survey_id",
+             int(approved.sum()), len(wfm_survey_schedule), SURVEY_ID_STATUS, len(lk[keys].drop_duplicates()))
     n_ids = lk.groupby(keys)["survey_id"].transform("nunique")
-    single, multi = lk[n_ids == 1], lk[n_ids > 1]
-    if multi.empty:
-        return single.reset_index(drop=True)
-
-    n_surveys = len(multi[keys].drop_duplicates())
-    if not fallback:
-        log.warning("survey_data_map: %s upc + phase + cycle with more than one survey_schedule_id -> survey_id left "
-                    "empty (SURVEY_ID_FALLBACK=False):\n%s", n_surveys,
+    multi = lk[n_ids > 1]
+    if len(multi):
+        log.warning("wfm_survey_schedule: %s upc + phase + cycle with more than one '%s' id -> survey_id left "
+                    "empty:\n%s", len(multi[keys].drop_duplicates()), SURVEY_ID_STATUS,
                     multi.rename(columns=_SURVEY_LABELS).to_string(index=False))
-        return single.reset_index(drop=True)
-
-    picked = _pick_by_schedule_status(multi, wfm_survey_schedule)
-    log.info("survey_data_map: %s upc + phase + cycle with more than one survey_schedule_id -> %s resolved from "
-             "wfm_survey_schedule (SURVEY_ID_FALLBACK=True)", n_surveys, len(picked))
-    return pd.concat([single, picked], ignore_index=True)
-
-
-_SURVEY_LABELS = {"_upc": "upc", "_phase": "phase", "_cycle": "cycle", "survey_id": "survey_schedule_id"}
-
-
-def _pick_by_schedule_status(multi, wfm_survey_schedule):
-    """One survey_id per upc + phase + cycle of `multi` (several candidate ids each), by wfm_survey_schedule."""
-    keys = SURVEY_ID_KEYS
-    if wfm_survey_schedule is None:
-        wfm_survey_schedule = pd.DataFrame(columns=["id", "upc", "current_status"])
-    wfm = pd.DataFrame({
-        "survey_id": wfm_survey_schedule["id"].astype("string").str.strip(),
-        "wfm_upc": upc_slash(wfm_survey_schedule["upc"].astype("string").str.strip()),
-        "current_status": wfm_survey_schedule["current_status"].astype("string").str.strip(),
-    }).dropna(subset=["survey_id"])
-    wfm = dedup(wfm, ["survey_id"], "wfm_survey_schedule")
-
-    cand = multi.merge(wfm, on="survey_id", how="left", validate="many_to_one")
-    same_upc = (cand["wfm_upc"] == cand["_upc"]).fillna(False).astype(bool)
-    rank = {s.lower(): i for i, s in enumerate(SURVEY_STATUS_PRIORITY)}
-    cand["_rank"] = cand["current_status"].str.lower().map(rank).where(same_upc)
-    best = cand.groupby(keys)["_rank"].transform("min")
-    top = cand[cand["_rank"].notna() & (cand["_rank"] == best)]
-    n_top = top.groupby(keys)["survey_id"].transform("nunique")
-    picked = top.loc[n_top == 1, keys + ["survey_id"]].drop_duplicates()
-
-    report = cand.merge(picked.assign(chosen="yes"), on=keys + ["survey_id"], how="left")
-    report["chosen"] = report["chosen"].fillna("")
-    report = report.rename(columns=_SURVEY_LABELS)[["upc", "phase", "cycle", "survey_schedule_id", "wfm_upc",
-                                                    "current_status", "chosen"]]
-    log.info("survey_id from wfm_survey_schedule (status order: %s):\n%s", " > ".join(SURVEY_STATUS_PRIORITY),
-             report.to_string(index=False))
-    unresolved = multi[keys].drop_duplicates().merge(picked[keys], on=keys, how="left", indicator=True)
-    unresolved = unresolved[unresolved["_merge"] == "left_only"]
-    if len(unresolved):
-        log.warning("survey_id left empty for %s upc + phase + cycle: no id with the same UPC and status %s in "
-                    "wfm_survey_schedule, or several ids with the same status:\n%s", len(unresolved),
-                    " / ".join(SURVEY_STATUS_PRIORITY),
-                    unresolved[keys].rename(columns=_SURVEY_LABELS).to_string(index=False))
-    return picked.reset_index(drop=True)
+    return lk[n_ids == 1].reset_index(drop=True)
 
 
 def left_join_ids(df, lookup, left_on, right_on, id_col):

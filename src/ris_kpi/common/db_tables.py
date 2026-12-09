@@ -6,7 +6,8 @@ Nothing is kept locally.
            <DB_TABLES_DIR>/<table>/<YYYY>/<MM>/<DD>/<table>.csv|.parquet (raw_db_tables layout of the DB pull)
 
 Used tables: dlm_defect_case / udm_defect_reference (defect statuses, RIS view step 1), master_upc_project (UPC
-filter, UPC lengths, upc_id), master_survey_system / survey_data_map / master_defect_type (DB id columns).
+filter, UPC lengths, upc_id), master_survey_system / master_defect_type / wfm_survey_schedule (DB id columns; survey_id from
+wfm_survey_schedule, 'Survey Final Approved' rows).
 """
 import logging
 from datetime import date
@@ -25,9 +26,9 @@ REQUIRED_COLUMNS = {
     "udm_defect_reference": ["id", "defect_collection", "defect_id"],     # + upc when exported (status within the UPC)
     "master_upc_project": ["id", "upc", "length_km", "lane_length_km"],
     "master_survey_system": ["id", "system_code"],
-    "survey_data_map": ["survey_schedule_id", "upc", "phase", "cycle"],
+    "survey_data_map": ["survey_schedule_id", "upc", "phase", "cycle"],   # not read by this copy
     "master_defect_type": ["id", "survey_system", "asset_type", "defect_name"],
-    "wfm_survey_schedule": ["id", "upc", "current_status"],   # SURVEY_ID_FALLBACK only
+    "wfm_survey_schedule": ["id", "upc", "survey_phase", "survey_cycle", "current_status"],   # survey_id
 }
 SNAPSHOT_SUFFIXES = (".csv", ".parquet")
 
