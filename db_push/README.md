@@ -4,24 +4,31 @@ A standalone script, not part of the `ris-kpi` pipeline. It pushes the gold tabl
 `upc_to_run.csv` (the same list `ris-kpi run` used; `UPC_LIST_FILE` in `.env`, or `--upc-list other.csv`) into
 Postgres:
 
-| Source (S3), per listed survey | DB table | Not pushed |
-|---|---|---|
-| `s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/Zone=A/Phase=1/Cycle=1/UPC=N_01001_03002_RJ/ris_view_data.csv` | `ris_view_kpi` | — |
-| `.../Zone=A/Phase=1/Cycle=1/UPC=N_01001_03002_RJ/ris_trends_data.csv` | `ris_trends_kpi` | `phase`, `cycle` |
+| Source (S3), per listed survey | DB table |
+|---|---|
+| `s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/Zone=A/Phase=1/Cycle=1/UPC=N_01001_03002_RJ/ris_view_data.csv` | `ris_view_kpi` |
+| `.../Zone=A/Phase=1/Cycle=1/UPC=N_01001_03002_RJ/ris_trends_data.csv` | `ris_trends_kpi` |
 
 - **One push for the whole list:** the files of all the listed surveys are stacked into one table each and written in
   one transaction. The output shows the rows read per survey.
 - **A missing file** (a listed survey not run yet, or its run failed) stops the push before the DB is touched. Run
   `ris-kpi run` for it, or take it out of the list.
 
-Rows are matched on `id`:
-- **`id` already in the DB:** UPDATE every pushed column except `id` and `created_at`.
-- **`id` not in the DB:** INSERT the whole row.
+### Insert or update
 
-Every value is pushed as it is in the CSV, including `created_at` / `updated_at`. `ris-kpi run` already took the DB
-`id` / `created_at` of rows already in the DB (sync-db-ids), so they are UPDATEd rather than inserted a second time.
+A CSV row is the **same DB row** when all its match columns are equal. Values are compared after the cast to the DB
+type (`1.0` = `1`), and an empty value matches NULL. `id` is not used: the DB keeps its own.
 
-Only columns that exist in both the CSV and the DB table are pushed. The others are skipped and listed in the output.
+| | `ris_view_kpi` | `ris_trends_kpi` |
+|---|---|---|
+| **Match columns** | `survey_source_id`, `upc`, `upc_id`, `phase`, `cycle`, `defect_detected_on`, `survey_id`, `defect_type`, `defect_type_id`, `status`, `upc_length_km`, `upc_lane_length_km` | `upc`, `upc_id`, `pavement_type`, `survey_id`, `survey_source_id`, `defect_detected_on`, `roughness_ca_category`, `roughness_ca_threshold`, `roughness_irc_category`, `rutting_ca_category`, `rutting_ca_threshold`, `rutting_irc_category` |
+| **UPDATE** (matched row, only when a value differs) | `total_defects_ca`, `affected_length_ca_m`, `affected_length_ca_km` + `updated_at` = now() | `pci_value`, `roughness_average_mm_km`, `average_rutting_depth_mm`, `lane_length_roughness_ca`, `lane_length_rutting_ca` + `updated_at` = now() |
+| **INSERT** (no matching row) | the match columns + `total_defects_ca`, `affected_length_ca_m`, `affected_length_ca_km` | `upc`, `upc_id`, `pavement_type`, `survey_id`, `survey_source_id`, `pci_value`, `roughness_average_mm_km`, `average_rutting_depth_mm`, `defect_detected_on`, the 4 category, 4 threshold and 4 lane_length columns of roughness / rutting CA / IRC |
+
+- **Not inserted:** `id`, `created_at`, `updated_at` and every other DB column (e.g. `pavement_type` of `ris_view_kpi`,
+  `phase` / `cycle` of `ris_trends_kpi`) take the DB default, else NULL. The dry run lists them.
+- **Rows already the same** are not touched (`updated_at` unchanged).
+- **Duplicates stop the push:** two CSV rows with the same match columns, or a CSV row that matches several DB rows.
 
 ## Setup (once)
 

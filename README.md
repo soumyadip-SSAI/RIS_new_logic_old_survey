@@ -10,6 +10,9 @@
 > and `current_status` 'Survey Final Approved' (case / spaces ignored). `survey_data_map` is not read and
 > `SURVEY_ID_FALLBACK` is gone (a value left in `.env` is only reported). Several approved ids for one survey: `survey_id`
 > left empty (logged).
+> **DB push (`db_push/push_to_db.py`):** a row is matched to the DB on its match columns, not on `id`. A matched row
+> gets only its count / length / KPI columns and `updated_at` updated, and a new row is inserted with the listed
+> columns only, with the DB's own `id` / `created_at` / `updated_at`. See `db_push/README.md`.
 
 Gold for the surveys already processed into silver, run by hand (no cron), **one survey at a time**:
 

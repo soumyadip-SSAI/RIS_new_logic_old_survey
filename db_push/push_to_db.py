@@ -3,25 +3,38 @@ pipeline). The surveys are the rows of upc_to_run.csv (UPC_LIST_FILE in .env; --
 `ris-kpi run` used; every row needs upc, phase, cycle and zone:
 
     <gold>/Zone=A/Phase=1/Cycle=1/UPC=N_01001_03002_RJ/ris_view_data.csv    -> <schema>.ris_view_kpi
-    <gold>/Zone=A/Phase=1/Cycle=1/UPC=N_01001_03002_RJ/ris_trends_data.csv  -> <schema>.ris_trends_kpi  (phase, cycle
-                                                                              not pushed)
+    <gold>/Zone=A/Phase=1/Cycle=1/UPC=N_01001_03002_RJ/ris_trends_data.csv  -> <schema>.ris_trends_kpi
     <gold> = S3_GOLD_OUTPUT_DIR in .env (default s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys)
 
 The files of all the surveys are stacked into one table each. A survey without its file stops the push before the DB
 is touched (run `ris-kpi run` for it first, or leave it out of the list).
 
-For every table:
-  1. Columns: only the columns that exist both in the CSV and in the DB table are pushed; the others are skipped
-     and listed (CSV columns missing from the DB, DB columns missing from the CSV).
-  2. Rows are matched on `id`:
-       id already in the DB -> UPDATE every pushed column except id and created_at
-       id not in the DB     -> INSERT the whole row (pushed columns)
-     Every value comes from the CSV as it is (run `ris-kpi sync-db-ids` first, so rows already in the DB carry their
-     DB id / created_at).
+For every table (columns: TABLES below):
+  1. A CSV row is the same DB row when all its MATCH columns are equal (cast to the DB types, so 1.0 = 1; an empty
+     value matches NULL). `id` is not used: the DB keeps its own id.
+       ris_view_kpi    survey_source_id, upc, upc_id, phase, cycle, defect_detected_on, survey_id, defect_type,
+                       defect_type_id, status, upc_length_km, upc_lane_length_km
+       ris_trends_kpi  upc, upc_id, pavement_type, survey_id, survey_source_id, defect_detected_on,
+                       roughness_ca_category, roughness_ca_threshold, roughness_irc_category, rutting_ca_category,
+                       rutting_ca_threshold, rutting_irc_category
+  2. Matched row -> UPDATE only the UPDATE columns + updated_at = now(), and only when one of them differs (rows
+     already the same are not touched):
+       ris_view_kpi    total_defects_ca, affected_length_ca_m, affected_length_ca_km
+       ris_trends_kpi  pci_value, roughness_average_mm_km, average_rutting_depth_mm, lane_length_roughness_ca,
+                       lane_length_rutting_ca
+     No DB row -> INSERT only the INSERT columns (id / created_at / updated_at and every other DB column: the DB
+     default, else NULL):
+       ris_view_kpi    the match columns + total_defects_ca, affected_length_ca_m, affected_length_ca_km
+       ris_trends_kpi  upc, upc_id, pavement_type, survey_id, survey_source_id, pci_value, roughness_average_mm_km,
+                       average_rutting_depth_mm, defect_detected_on, roughness / rutting CA / IRC category,
+                       threshold and lane_length columns (no phase / cycle)
+     Two CSV rows with the same match columns stop the table; a CSV row matching several DB rows (duplicates
+     already in the DB) stops the push (listed).
   3. DRY_RUN (default True): nothing is written. The DB is only read (SELECT), every value is cast to its DB column type
      (so a value the DB would reject is reported now), and the planned changes are saved to dry_run_output/:
-       <table>_insert.csv            rows that would be inserted
-       <table>_update_changes.csv    one line per changed cell of the updated rows: id, column, db_value, new_value
+       <table>_insert.csv            rows that would be inserted (insert columns)
+       <table>_update_changes.csv    one line per changed cell of the updated rows: DB id, match columns, column,
+                                     db_value, new_value
      With DRY_RUN False, all tables are written in ONE transaction: committed only when every table succeeds,
      otherwise rolled back (the DB is left unchanged).
 
@@ -64,13 +77,38 @@ DRY_RUN = True                     # True: read and report only. False: insert /
 
 # Folder with one sub-folder per survey: S3_GOLD_OUTPUT_DIR from .env (read in main), else this default
 DEFAULT_GOLD_DIR = "s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys"
+VIEW_MATCH = ["survey_source_id", "upc", "upc_id", "phase", "cycle", "defect_detected_on", "survey_id",
+              "defect_type", "defect_type_id", "status", "upc_length_km", "upc_lane_length_km"]
+VIEW_VALUES = ["total_defects_ca", "affected_length_ca_m", "affected_length_ca_km"]
+TRENDS_MATCH = ["upc", "upc_id", "pavement_type", "survey_id", "survey_source_id", "defect_detected_on",
+                "roughness_ca_category", "roughness_ca_threshold", "roughness_irc_category",
+                "rutting_ca_category", "rutting_ca_threshold", "rutting_irc_category"]
 TABLES = {
-    # name: CSV file in the source folder, DB table, CSV columns never pushed
-    "ris_view": {"file": "ris_view_data.csv", "table": "ris_view_kpi", "drop": []},
-    "ris_trends": {"file": "ris_trends_data.csv", "table": "ris_trends_kpi", "drop": ["phase", "cycle"]},
+    # file: CSV in the survey folder; table: DB table
+    # insert: the only columns written for a new row (id / created_at / updated_at: the DB defaults)
+    # match:  a CSV row is the same DB row when all these columns are equal (empty = empty, i.e. NULL = NULL)
+    # update: the columns changed on a matched row (+ updated_at = now()), only when one of them differs
+    "ris_view": {
+        "file": "ris_view_data.csv", "table": "ris_view_kpi",
+        "insert": VIEW_MATCH + VIEW_VALUES,
+        "match": VIEW_MATCH,
+        "update": VIEW_VALUES,
+    },
+    "ris_trends": {
+        "file": "ris_trends_data.csv", "table": "ris_trends_kpi",
+        "insert": ["upc", "upc_id", "pavement_type", "survey_id", "survey_source_id", "pci_value",
+                   "roughness_average_mm_km", "average_rutting_depth_mm", "defect_detected_on",
+                   "roughness_ca_category", "roughness_ca_threshold", "lane_length_roughness_ca",
+                   "roughness_irc_category", "roughness_irc_threshold", "lane_length_roughness_irc",
+                   "rutting_ca_category", "rutting_ca_threshold", "lane_length_rutting_ca",
+                   "rutting_irc_category", "rutting_irc_threshold", "lane_length_rutting_irc"],
+        "match": TRENDS_MATCH,
+        "update": ["pci_value", "roughness_average_mm_km", "average_rutting_depth_mm", "lane_length_roughness_ca",
+                   "lane_length_rutting_ca"],
+    },
 }
-KEY = "id"                                 # rows are matched on this column
-NOT_UPDATED = {KEY, "created_at"}          # never changed on an UPDATE
+TOUCHED = "updated_at"                     # set to now() on every updated row
+KEY = "id"                                 # only shown in the report (the DB row's id); never pushed
 PAGE_SIZE = 1000                           # rows per SQL statement
 HERE = Path(__file__).resolve().parent
 ENV_FILE = HERE.parent / ".env"            # repository root .env (shared with the ris_kpi run settings)
@@ -221,12 +259,6 @@ def db_columns(cur, schema, table):
             for name, typ, not_null, has_default, writable in cur.fetchall()}
 
 
-def existing_ids(cur, schema, table):
-    cur.execute(sql.SQL("SELECT {}::text FROM {}.{}").format(sql.Identifier(KEY), sql.Identifier(schema),
-                                                           sql.Identifier(table)))
-    return {row[0] for row in cur.fetchall()}
-
-
 # ---------------------------------------------------------------------------------------------------------------------
 # Values
 # ---------------------------------------------------------------------------------------------------------------------
@@ -285,75 +317,143 @@ def ident_list(cols):
 # ---------------------------------------------------------------------------------------------------------------------
 # Plan (read only)
 # ---------------------------------------------------------------------------------------------------------------------
+def _usable(cols, columns):
+    return [c for c in cols if c in columns and columns[c]["writable"]]
+
+
 def plan_table(cur, name, cfg, schema, source, df):
     """Everything needed to push one table (df: its rows, read from source); None when it cannot be pushed (reason
-    logged)."""
+    printed)."""
     table = cfg["table"]
     print(f"\n{'=' * 100}\n{name}: {source}  ->  {schema}.{table}\n{'=' * 100}")
-
-    dropped = [c for c in cfg["drop"] if c in df.columns]
-    df = df.drop(columns=dropped)
-    print(f"CSV: {len(df):,} rows, {len(df.columns)} columns" + (f" (not pushed: {dropped})" if dropped else ""))
+    print(f"CSV: {len(df):,} rows")
 
     columns = db_columns(cur, schema, table)
     if not columns:
         print(f"!! Table {schema}.{table} not found - skipped")
         return None
-
-    pushed = [c for c in df.columns if c in columns and columns[c]["writable"]]
-    csv_only = [c for c in df.columns if c not in columns]
-    not_writable = [c for c in df.columns if c in columns and not columns[c]["writable"]]
-    db_only = [c for c in columns if c not in df.columns]
-    print(f"Columns pushed ({len(pushed)}): {pushed}")
-    if csv_only:
-        print(f"!! CSV columns not in the DB table - skipped: {csv_only}")
-    if not_writable:
-        print(f"!! DB columns that cannot be written (generated / identity) - skipped: {not_writable}")
-    if db_only:
-        print(f"DB columns not in the CSV - left as they are (DB default on insert): {db_only}")
-    if KEY not in pushed:
-        print(f"!! '{KEY}' is not in both the CSV and the DB table - table skipped")
+    listed = list(dict.fromkeys(cfg["insert"] + cfg["match"] + cfg["update"]))
+    not_in_csv = [c for c in listed if c not in df.columns]
+    if not_in_csv:
+        print(f"!! Columns missing from the CSV - table skipped: {not_in_csv}")
         return None
-    df = normalise(df[pushed], columns)
-    update_cols = [c for c in pushed if c not in NOT_UPDATED]
+    match_cols = cfg["match"]
+    bad_match = [c for c in match_cols if c not in _usable(match_cols, columns)]
+    if bad_match:
+        print(f"!! Match columns not in the DB table - table skipped: {bad_match}")
+        return None
+    insert_cols, update_cols = _usable(cfg["insert"], columns), _usable(cfg["update"], columns)
+    skipped = [c for c in cfg["insert"] + cfg["update"] if c not in insert_cols + update_cols]
+    if skipped:
+        print(f"!! Columns not in the DB table (or not writable) - not pushed: {list(dict.fromkeys(skipped))}")
+    touch = TOUCHED in columns and columns[TOUCHED]["writable"]
+    print(f"INSERT columns ({len(insert_cols)}): {insert_cols}")
+    print(f"MATCH  columns ({len(match_cols)}): {match_cols}")
+    print(f"UPDATE columns ({len(update_cols)}): {update_cols}" + (f" + {TOUCHED} = now()" if touch else
+                                                                  f" (no {TOUCHED} column in the DB table)"))
+    not_inserted = [c for c in columns if c not in insert_cols]
+    print("DB columns not inserted (DB default, else NULL): " + ", ".join(
+        f"{c} ({'default' if columns[c]['has_default'] else 'NULL'})" for c in not_inserted))
 
-    no_id = df[KEY].isna()
-    if no_id.any():
-        print(f"!! {int(no_id.sum())} rows with an empty {KEY} - skipped")
-        df = df[~no_id]
-    dup = df[KEY].duplicated(keep=False)
+    used = list(dict.fromkeys(insert_cols + match_cols + update_cols))
+    df = normalise(df[used], columns).reset_index(drop=True)
+    dup = df.duplicated(match_cols, keep=False)
     if dup.any():
-        print(f"!! {int(dup.sum())} rows share an {KEY} in the CSV - table skipped:\n"
-              f"{df.loc[dup].head(10).to_string(index=False)}")
+        print(f"!! {int(dup.sum())} CSV rows share the same match columns - table skipped:\n"
+              f"{df.loc[dup, match_cols].head(10).to_string(index=False)}")
         return None
 
-    in_db = existing_ids(cur, schema, table)
-    is_update = df[KEY].isin(in_db)
-    inserts, updates = df[~is_update], df[is_update]
-    print(f"DB table: {len(in_db):,} rows. Plan: INSERT {len(inserts):,} rows (new {KEY}), "
-          f"UPDATE {len(updates):,} rows (matching {KEY}; columns {update_cols})")
-
-    plan = {"name": name, "table": table, "schema": schema, "columns": columns, "pushed": pushed,
-            "update_cols": update_cols, "update_values": [KEY] + update_cols,
-            "inserts": inserts, "updates": updates, "ok": True}
+    # '=' for a column never empty in the CSV (fast join), IS NOT DISTINCT FROM (NULL = NULL) for the others
+    null_safe = [c for c in match_cols if df[c].isna().any()]
+    plan = {"name": name, "table": table, "schema": schema, "columns": columns, "insert_cols": insert_cols,
+            "match_cols": match_cols, "update_cols": update_cols, "null_safe": null_safe, "touch": touch, "ok": True,
+            "inserts": df.iloc[0:0][insert_cols], "updates": df.iloc[0:0], "same": 0,
+            "changes": pd.DataFrame(columns=[KEY] + match_cols + ["column", "db_value", "new_value"])}
+    if not match_rows(cur, plan, df):
+        return plan
 
     # NOT NULL checks (the DB would reject the statement)
-    for col in pushed:
-        if columns[col]["not_null"]:
-            n_ins = int(inserts[col].isna().sum())
-            n_upd = int(updates[col].isna().sum()) if col in update_cols else 0
-            if n_ins or n_upd:
-                plan["ok"] = False
-                print(f"!! {col} is NOT NULL in the DB but empty in {n_ins} insert / {n_upd} update rows")
-    required = [c for c in db_only if columns[c]["not_null"] and not columns[c]["has_default"]]
-    if required and len(inserts):
+    for col in insert_cols:
+        n = int(plan["inserts"][col].isna().sum())
+        if columns[col]["not_null"] and n:
+            plan["ok"] = False
+            print(f"!! {col} is NOT NULL in the DB but empty in {n} insert rows")
+    for col in update_cols:
+        n = int(plan["updates"][col].isna().sum())
+        if columns[col]["not_null"] and n:
+            plan["ok"] = False
+            print(f"!! {col} is NOT NULL in the DB but empty in {n} update rows")
+    required = [c for c in not_inserted if columns[c]["not_null"] and not columns[c]["has_default"]]
+    if required and len(plan["inserts"]):
         plan["ok"] = False
-        print(f"!! DB columns NOT NULL without a default and not in the CSV - inserts will fail: {required}")
+        print(f"!! DB columns NOT NULL without a default and not inserted - inserts will fail: {required}")
 
     check_foreign_keys(cur, plan)
     check_inserts(cur, plan)
-    diff_updates(cur, plan)
     return plan
+
+
+def _conditions(plan, t, v):
+    """t (DB row) and v (CSV row) have the same match columns."""
+    return sql.SQL(" AND ").join(
+        sql.SQL("{t}.{c} IS NOT DISTINCT FROM {v}.{c}" if c in plan["null_safe"] else "{t}.{c} = {v}.{c}").format(
+            t=t, v=v, c=sql.Identifier(c)) for c in plan["match_cols"])
+
+
+def match_rows(cur, plan, df):
+    """Find the DB row of every CSV row on the match columns (values cast to the DB types, so 1.0 = 1):
+    no DB row -> INSERT, one -> UPDATE when an update column differs (else left as it is), several -> not pushed
+    (the DB already holds duplicates of that row). Returns False when the DB rejected the values."""
+    match_cols, update_cols, columns = plan["match_cols"], plan["update_cols"], plan["columns"]
+    cols = ["_row"] + match_cols + update_cols
+    work = df.assign(_row=[str(i) for i in range(len(df))])
+    t, v = sql.Identifier("t"), sql.Identifier("v")
+    key = sql.SQL("{t}.{k}::text").format(t=t, k=sql.Identifier(KEY)) if KEY in columns else sql.SQL("NULL")
+    diffs = [sql.SQL("{t}.{c}::text, {v}.{c}::text, {t}.{c} IS DISTINCT FROM {v}.{c}").format(
+        t=t, v=v, c=sql.Identifier(c)) for c in update_cols]
+    query = sql.SQL("SELECT {v}._row, {key}{diffs} FROM (VALUES %s) AS v({cols}) "
+                    "JOIN {schema}.{table} AS t ON {cond}").format(
+        v=v, key=key, diffs=sql.SQL("").join(sql.SQL(", ") + d for d in diffs), cols=ident_list(cols),
+        schema=sql.Identifier(plan["schema"]), table=sql.Identifier(plan["table"]),
+        cond=_conditions(plan, t, v)).as_string(cur)
+    template = "(%s::integer, " + values_template(match_cols + update_cols, columns)[1:]
+    found = []
+    try:
+        for part in chunks(rows_of(work, cols)):
+            found += execute_values(cur, query, part, template=template, page_size=len(part), fetch=True)
+    except psycopg2.Error as e:
+        cur.connection.rollback()
+        plan["ok"] = False
+        print(f"!! CSV values rejected by the DB (cast to the column types): {str(e).strip()}")
+        return False
+
+    hits = pd.Series([r[0] for r in found], dtype="int64").value_counts()
+    several = hits[hits > 1].index
+    if len(several):
+        plan["ok"] = False
+        print(f"!! {len(several)} CSV rows match more than one DB row (duplicates already in the DB) - fix first:\n"
+              f"{df.loc[sorted(several), plan['match_cols']].head(10).to_string(index=False)}")
+    plan["inserts"] = df.loc[~df.index.isin(hits.index), plan["insert_cols"]]
+
+    changes, changed_rows = [], set()
+    for row in found:
+        if row[0] in several:
+            continue
+        for i, col in enumerate(update_cols):
+            db_value, new_value, differs = row[2 + 3 * i: 5 + 3 * i]
+            if differs:
+                changed_rows.add(row[0])
+                changes.append([row[1]] + df.loc[row[0], match_cols].tolist() + [col, db_value, new_value])
+    plan["updates"] = df.loc[sorted(changed_rows)]
+    plan["same"] = int((hits == 1).sum()) - len(changed_rows)
+    plan["changes"] = pd.DataFrame(changes, columns=[KEY] + match_cols + ["column", "db_value", "new_value"])
+    print(f"Plan: INSERT {len(plan['inserts']):,} rows (no DB row with the same match columns), "
+          f"UPDATE {len(plan['updates']):,} rows (values differ), {plan['same']:,} rows already the same "
+          f"(not touched)" + (f", {len(several)} rows with several DB rows (not pushed)" if len(several) else ""))
+    if changes:
+        print("Changed cells per column: " + ", ".join(f"{c}={n:,}" for c, n in
+                                                         plan["changes"]["column"].value_counts().items()))
+    return True
 
 
 def foreign_keys(cur, schema, table):
@@ -371,10 +471,11 @@ def foreign_keys(cur, schema, table):
 
 
 def check_foreign_keys(cur, plan):
-    """Every pushed value of a foreign-key column must exist in the referenced table (else the DB rejects the row)."""
-    rows = pd.concat([plan["inserts"], plan["updates"][plan["update_values"]]])
+    """Every inserted value of a foreign-key column must exist in the referenced table (else the DB rejects the row).
+    Updated rows already exist and only change value columns."""
+    rows = plan["inserts"]
     for col, ref_schema, ref_table, ref_col in foreign_keys(cur, plan["schema"], plan["table"]):
-        if col not in plan["pushed"]:
+        if col not in plan["insert_cols"]:
             continue
         values = sorted({v for v in rows[col] if isinstance(v, str)})
         if not values:
@@ -394,57 +495,18 @@ def check_foreign_keys(cur, plan):
 
 def check_inserts(cur, plan):
     """Cast every insert value to its DB type (SELECT only): a value the DB would reject is reported here."""
-    inserts, pushed = plan["inserts"], plan["pushed"]
+    inserts, cols = plan["inserts"], plan["insert_cols"]
     if inserts.empty:
         return
-    query = sql.SQL("SELECT count(*) FROM (VALUES %s) AS v({})").format(ident_list(pushed)).as_string(cur)
+    query = sql.SQL("SELECT count(*) FROM (VALUES %s) AS v({})").format(ident_list(cols)).as_string(cur)
     try:
-        for part in chunks(rows_of(inserts, pushed)):
-            execute_values(cur, query, part, template=values_template(pushed, plan["columns"]), page_size=len(part))
+        for part in chunks(rows_of(inserts, cols)):
+            execute_values(cur, query, part, template=values_template(cols, plan["columns"]), page_size=len(part))
         print(f"Insert values: all {len(inserts):,} rows cast to the DB column types")
     except psycopg2.Error as e:
         cur.connection.rollback()
         plan["ok"] = False
         print(f"!! Insert values rejected by the DB: {str(e).strip()}")
-
-
-def diff_updates(cur, plan):
-    """Per updated row and column: DB value vs new value (compared in the DB after the cast, so 1.0 = 1)."""
-    updates, cols = plan["updates"], plan["update_values"]
-    compared = plan["update_cols"]
-    plan["changes"] = pd.DataFrame(columns=[KEY, "column", "db_value", "new_value"])
-    if updates.empty or not plan["update_cols"]:
-        return
-    t, v = sql.Identifier("t"), sql.Identifier("v")
-    selects = sql.SQL(", ").join(
-        sql.SQL("{t}.{c}::text, {v}.{c}::text, {t}.{c} IS DISTINCT FROM {v}.{c}").format(t=t, v=v, c=sql.Identifier(c))
-        for c in compared) if compared else sql.SQL("NULL")
-    query = sql.SQL("SELECT {v}.{key}::text, {selects} FROM (VALUES %s) AS v({cols}) "
-                    "JOIN {schema}.{table} AS t ON {t}.{key} = {v}.{key}").format(
-        t=t, v=v, key=sql.Identifier(KEY), selects=selects, cols=ident_list(cols),
-        schema=sql.Identifier(plan["schema"]), table=sql.Identifier(plan["table"])).as_string(cur)
-    changes = []
-    try:
-        for part in chunks(rows_of(updates, cols)):
-            for row in execute_values(cur, query, part, template=values_template(cols, plan["columns"]),
-                                      page_size=len(part), fetch=True):
-                for i, col in enumerate(compared):
-                    db_value, new_value, changed = row[1 + 3 * i: 4 + 3 * i]
-                    if changed:
-                        changes.append((row[0], col, db_value, new_value))
-    except psycopg2.Error as e:
-        cur.connection.rollback()
-        plan["ok"] = False
-        print(f"!! Update values rejected by the DB: {str(e).strip()}")
-        return
-    changes = pd.DataFrame(changes, columns=[KEY, "column", "db_value", "new_value"])
-    plan["changes"] = changes
-    n_changed = changes[KEY].nunique()
-    print(f"Update values: all {len(updates):,} rows cast to the DB column types; {n_changed:,} rows have a "
-          f"different value, {len(updates) - n_changed:,} are already the same")
-    if not changes.empty:
-        print("Changed cells per column: " + ", ".join(f"{c}={n:,}" for c, n in
-                                                         changes["column"].value_counts().items()))
 
 
 def report(plan):
@@ -467,29 +529,33 @@ def report(plan):
 # Write (DRY_RUN False)
 # ---------------------------------------------------------------------------------------------------------------------
 def write_table(cur, plan):
-    """UPDATE matching ids, INSERT new ids. Returns (updated, inserted) row counts."""
-    schema, table, pushed, update_cols = plan["schema"], plan["table"], plan["pushed"], plan["update_cols"]
-    update_values = plan["update_values"]           # id + updated columns (created_at not sent on an UPDATE)
+    """UPDATE the matched rows whose values differ (update columns + updated_at = now()), INSERT the new rows (insert
+    columns only). Returns (updated, inserted) row counts."""
+    schema, table, columns = plan["schema"], plan["table"], plan["columns"]
+    match_cols, update_cols, insert_cols = plan["match_cols"], plan["update_cols"], plan["insert_cols"]
     target = sql.SQL("{}.{}").format(sql.Identifier(schema), sql.Identifier(table))
+    t, v = sql.Identifier("t"), sql.Identifier("v")
     updated = inserted = 0
 
     if not plan["updates"].empty and update_cols:
-        query = sql.SQL("UPDATE {target} AS t SET {sets} FROM (VALUES %s) AS v({cols}) "
-                        "WHERE t.{key} = v.{key}").format(
-            target=target, cols=ident_list(update_values), key=sql.Identifier(KEY),
-            sets=sql.SQL(", ").join(sql.SQL("{c} = v.{c}").format(c=sql.Identifier(c)) for c in update_cols)
-        ).as_string(cur)
-        for part in chunks(rows_of(plan["updates"], update_values)):
-            execute_values(cur, query, part, template=values_template(update_values, plan["columns"]),
-                           page_size=len(part))
+        cols = match_cols + update_cols
+        sets = [sql.SQL("{c} = {v}.{c}").format(c=sql.Identifier(c), v=v) for c in update_cols]
+        if plan["touch"]:
+            sets.append(sql.SQL("{} = now()").format(sql.Identifier(TOUCHED)))
+        differs = sql.SQL(" OR ").join(sql.SQL("{t}.{c} IS DISTINCT FROM {v}.{c}").format(t=t, v=v, c=sql.Identifier(c))
+                                       for c in update_cols)
+        query = sql.SQL("UPDATE {target} AS t SET {sets} FROM (VALUES %s) AS v({cols}) WHERE {cond} AND ({differs})"
+                        ).format(target=target, sets=sql.SQL(", ").join(sets), cols=ident_list(cols),
+                                 cond=_conditions(plan, t, v), differs=differs).as_string(cur)
+        for part in chunks(rows_of(plan["updates"], cols)):
+            execute_values(cur, query, part, template=values_template(cols, columns), page_size=len(part))
             updated += cur.rowcount
 
     if not plan["inserts"].empty:
-        query = sql.SQL("INSERT INTO {target} ({cols}) VALUES %s").format(target=target, cols=ident_list(pushed)) \
+        query = sql.SQL("INSERT INTO {target} ({cols}) VALUES %s").format(target=target, cols=ident_list(insert_cols)) \
             .as_string(cur)
-        for part in chunks(rows_of(plan["inserts"], pushed)):
-            execute_values(cur, query, part, template=values_template(pushed, plan["columns"]),
-                           page_size=len(part))
+        for part in chunks(rows_of(plan["inserts"], insert_cols)):
+            execute_values(cur, query, part, template=values_template(insert_cols, columns), page_size=len(part))
             inserted += cur.rowcount
     return updated, inserted
 
@@ -554,7 +620,7 @@ def main(args=None):
             if dry_run:
                 for p in plans:
                     print(f"{p['table']}: would INSERT {len(p['inserts']):,}, UPDATE {len(p['updates']):,} rows "
-                          f"({p['changes'][KEY].nunique() if 'changes' in p else 0:,} with changed values)")
+                          f"({p['same']:,} matched rows already the same, not touched)")
                 print("DRY RUN done - nothing written." + (f" Fix first: {bad}" if bad else
                                                              " Run with --dry-run false to write."))
                 return 1 if bad else 0
