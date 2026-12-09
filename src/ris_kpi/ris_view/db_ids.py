@@ -1,4 +1,4 @@
-"""DB id columns and timestamps for ris_view_data (same lookups as the old pipeline, ris_kpi/ris_view/db_ids.py):
+"""DB id columns for ris_view_data (same lookups as the old pipeline, ris_kpi/ris_view/db_ids.py):
 
     upc_id            master_upc_project    upc = upc                                                 -> id
     survey_source_id  master_survey_system  source_system ('NSV') = system_code                       -> id
@@ -12,15 +12,13 @@
                       asset_type / defect_name from defect_type + pavement_type (defect_type_keys); a key the
                       table does not have is tried again with its older name (DEFECT_TYPE_FALLBACK); Total -> none.
                       refresh_defect_type_ids re-maps every saved row each run (master_defect_type ids can change)
-    id                random uuid4 per row. Set when a survey's rows are inserted; an UPDATE run keeps the saved id
-                      (incremental.update_rows)
-created_at / updated_at are set by ris_view/view.py (run time; UPDATE: updated_at only on rows whose values changed).
+No `id` / `created_at` / `updated_at` columns: the DB push never writes them (the DB sets its own; db_push/push_to_db.py
+matches rows on their business columns).
 
 Every lookup is de-duplicated on its key (first row kept, logged), so the joins never add rows. Rows without
 upc_id / survey_id / survey_source_id are logged and, kept or dropped per id (KEEP_ROWS_WITHOUT_<ID> in .env, common/id_rules.py).
 """
 import logging
-import uuid
 
 import numpy as np
 import pandas as pd
@@ -40,9 +38,9 @@ DEFECT_TYPE_FALLBACK = {("Flexible Pavement", "Roughness"): ("Pavement (NSV)", "
                         ("Flexible Pavement", "Rutting"): ("PAVEMENT", "Rutting")}
 
 FINAL_COLUMNS = [
-    "id", "survey_source_id", "upc", "upc_id", "phase", "cycle", "defect_detected_on", "survey_id",
+    "survey_source_id", "upc", "upc_id", "phase", "cycle", "defect_detected_on", "survey_id",
     "defect_type", "defect_type_id", "pavement_type", "status", "upc_length_km", "upc_lane_length_km",
-    "total_defects_ca", "affected_length_ca_m", "affected_length_ca_km", "created_at", "updated_at",
+    "total_defects_ca", "affected_length_ca_m", "affected_length_ca_km",
 ]
 
 
@@ -114,11 +112,10 @@ def _add_defect_type_id(df, master_defect_type):
     return df.drop(columns=["_asset_type", "_defect_name"])
 
 
-def refresh_defect_type_ids(df, db_tables, touch=None):
+def refresh_defect_type_ids(df, db_tables):
     """defect_type_id of EVERY row (saved rows of other surveys too) looked up again in master_defect_type, so an id
     the table no longer has never stays in ris_view_data. Survey system from survey_source_id (master_survey_system);
-    rows whose survey system is unknown keep their saved id. touch = (column, value): set on the rows whose id
-    changed (e.g. updated_at)."""
+    rows whose survey system is unknown keep their saved id."""
     if df is None or df.empty or db_tables.get("master_defect_type") is None:
         return df
     sys_tab = db_tables["master_survey_system"]
@@ -141,8 +138,6 @@ def refresh_defect_type_ids(df, db_tables, touch=None):
         log.info("defect_type_id changes (defect_type, old -> new):\n%s", pd.DataFrame(
             {"defect_type": out.loc[changed, "defect_type"].to_numpy(), "old": old[changed].fillna("").to_numpy(),
              "new": merged[changed].fillna("").to_numpy()}).value_counts().to_string())
-        if touch is not None:
-            out.loc[changed, touch[0]] = touch[1]
     return out
 
 
@@ -152,7 +147,7 @@ def id_db_tables():
 
 
 def add_db_ids(view, db_tables):
-    """view + upc_id / survey_source_id / survey_id / defect_type_id / id (uuid4 per row).
+    """view + upc_id / survey_source_id / survey_id / defect_type_id.
     survey_id: from wfm_survey_schedule, see common/db_ids.survey_id_lookup."""
     master_upc_project, master_survey_system = db_tables["master_upc_project"], db_tables["master_survey_system"]
     master_defect_type = db_tables["master_defect_type"]
@@ -176,8 +171,6 @@ def add_db_ids(view, db_tables):
     df = _join(df, survey, SURVEY_ID_KEYS, "survey_id", SURVEY_COLS)
 
     df = _add_defect_type_id(df, master_defect_type)
-
-    df["id"] = [str(uuid.uuid4()) for _ in range(len(df))]
     return df.drop(columns=["_upc", "_src", "_phase", "_cycle"])
 
 
@@ -188,5 +181,5 @@ def drop_rows_without_ids(df, keep=None):
 
 
 def finalize(df):
-    """Output columns (source_system / zone used only for the joins, not written); created_at / updated_at last."""
+    """Output columns (source_system / zone used only for the joins, not written)."""
     return df[FINAL_COLUMNS].reset_index(drop=True)

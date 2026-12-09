@@ -51,10 +51,9 @@ def test_defect_type_refresh_without_survey_source_id():
     from ris_kpi.ris_view.db_ids import refresh_defect_type_ids
 
     df = pd.DataFrame({"defect_type": ["Pothole", "Total"], "pavement_type": [None, None],
-                       "survey_source_id": [None, None], "defect_type_id": ["d-pot", None], "updated_at": ["t0", "t0"]})
+                       "survey_source_id": [None, None], "defect_type_id": ["d-pot", None]})
     db = {"master_survey_system": pd.DataFrame(columns=["id", "system_code"], dtype="string"),
           "master_defect_type": pd.DataFrame({"id": ["d-pot"], "survey_system": ["NSV"],
                                               "asset_type": ["Flexible Pavement"], "defect_name": ["Pothole"]})}
-    out = refresh_defect_type_ids(df, db, touch=("updated_at", "t1"))
+    out = refresh_defect_type_ids(df, db)
     assert out["defect_type_id"].tolist()[0] == "d-pot" and pd.isna(out["defect_type_id"].iloc[1])
-    assert out["updated_at"].tolist() == ["t0", "t0"]

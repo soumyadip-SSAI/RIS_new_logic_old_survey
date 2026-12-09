@@ -58,11 +58,11 @@ def test_update_silver_status_changes_only_rows_with_a_db_case():
 
 def view_rows(*items):
     """(upc, survey_id, defect_type, status, total_defects_ca)"""
-    return pd.DataFrame([{"id": f"id-{u}-{d}-{s}", "upc": u, "upc_id": "u" + u, "phase": "1", "cycle": "1",
+    return pd.DataFrame([{"upc": u, "upc_id": "u" + u, "phase": "1", "cycle": "1",
                           "defect_detected_on": "2026-01-05", "survey_id": sid, "survey_source_id": "9",
                           "defect_type": d, "pavement_type": None, "status": s,
-                          "total_defects_ca": n, "affected_length_ca_m": "0", "affected_length_ca_km": "0",
-                          "created_at": "2026-11-01", "updated_at": "2026-11-01"} for u, sid, d, s, n in items])
+                          "total_defects_ca": n, "affected_length_ca_m": "0", "affected_length_ca_km": "0"}
+                         for u, sid, d, s, n in items])
 
 
 def test_insert_surveys_adds_rows_and_replaces_resaved_surveys():
@@ -75,15 +75,14 @@ def test_insert_surveys_adds_rows_and_replaces_resaved_surveys():
     assert out["total_defects_ca"].tolist() == ["9"]
 
 
-def test_update_rows_changes_only_update_columns_and_touches_changed_rows():
+def test_update_rows_changes_only_update_columns():
     base = view_rows(("A", "s1", "Rutting", "Open", "3"), ("A", "s1", "Rutting", "Closed", "1"),
                      ("Z", "s9", "Rutting", "Open", "7"))
     fresh = view_rows(("A", "s1", "Rutting", "Open", "5"), ("A", "s1", "Rutting", "Closed", "1"),
-                      ("B", "s2", "Rutting", "Open", "4")).assign(id="other", created_at="x")
-    out = inc.update_rows(base, fresh, inc.RIS_VIEW_KEY, inc.RIS_VIEW_UPDATE, "t", touch=("updated_at", "T1"))
+                      ("B", "s2", "Rutting", "Open", "4")).assign(upc_length_km="other")
+    out = inc.update_rows(base, fresh, inc.RIS_VIEW_KEY, inc.RIS_VIEW_UPDATE, "t")
     assert out["total_defects_ca"].tolist() == ["5", "1", "7"]
-    assert out["updated_at"].tolist() == ["T1", "2026-11-01", "2026-11-01"]  # only the changed row
-    assert out["id"].tolist() == base["id"].tolist() and (out["created_at"] == "2026-11-01").all()  # saved ids kept
+    assert out.drop(columns=inc.RIS_VIEW_UPDATE).equals(base.drop(columns=inc.RIS_VIEW_UPDATE))  # rest as saved
     assert len(out) == 3                                                       # B (no saved row) not inserted
 
 
@@ -148,14 +147,14 @@ def test_keep_new_surveys_filters_silver_tables():
 
 
 def test_append_keeps_existing_rows_and_rejects_overlap():
-    existing = pd.DataFrame({"id": ["x"], "upc": ["N/1"], "phase": ["1"], "cycle": ["1"],
-                             "defect_detected_on": ["2026-01-05"], "created_at": ["2026-11-01"]})
-    new = existing.assign(id="y", upc="N/2").drop(columns="created_at")
-    out = append.append_ris_trends_data(existing, new, run_time=T1)
-    assert out["id"].tolist() == ["x", "y"]
-    assert out.loc[0, "created_at"] == "2026-11-01" and out.loc[1, "created_at"] == T1
+    existing = pd.DataFrame({"upc": ["N/1"], "phase": ["1"], "cycle": ["1"], "defect_detected_on": ["2026-01-05"],
+                             "pci_value": ["5"]})
+    new = existing.assign(upc="N/2", pci_value="7")
+    out = append.append_ris_trends_data(existing, new)
+    assert out["upc"].tolist() == ["N/1", "N/2"] and out["pci_value"].tolist() == ["5", "7"]
+    assert not {"id", "created_at", "updated_at"} & set(out.columns)
     with pytest.raises(AssertionError, match="already in ris_trends_data"):
-        append.append_ris_trends_data(existing, existing.drop(columns="created_at"))
+        append.append_ris_trends_data(existing, existing)
 
 
 def test_ris_trends_load_existing_reads_saved_copy(tmp_path):
@@ -172,32 +171,25 @@ def test_old_ris_trends_file_without_phase_is_rejected(tmp_path):
         append.load_existing(tmp_path, "ris_trends_data")
 
 
-def trend_rows(upc, ids, values, created="2026-11-01"):
-    return pd.DataFrame({"id": ids, "upc": upc, "phase": "1", "cycle": "1", "defect_detected_on": "2026-01-05",
-                         "pavement_type": "Asphalt", "roughness_irc_category": ["Good", "Poor", "Fair"][:len(ids)],
-                         "pci_value": values, "created_at": created, "updated_at": created})
+def trend_rows(upc, values):
+    return pd.DataFrame({"upc": upc, "phase": "1", "cycle": "1", "defect_detected_on": "2026-01-05",
+                         "pavement_type": "Asphalt", "roughness_irc_category": ["Good", "Poor", "Fair"][:len(values)],
+                         "pci_value": values})
 
 
-def test_refresh_replaces_rerun_survey_and_keeps_ids():
-    existing = pd.concat([trend_rows("N/1", ["a1", "a2", "a3"], [1, 1, 1]),
-                          trend_rows("N/2", ["b1", "b2", "b3"], [5, 5, 5])], ignore_index=True)
-    created = trend_rows("N/1", ["new1", "new2", "new3"], [9, 9, 9]).drop(columns=["created_at", "updated_at"])
-    out = append.refresh_ris_trends_data(existing, created, run_time=T1)
+def test_refresh_replaces_rerun_survey():
+    existing = pd.concat([trend_rows("N/1", [1, 1, 1]), trend_rows("N/2", [5, 5, 5])], ignore_index=True)
+    out = append.refresh_ris_trends_data(existing, trend_rows("N/1", [9, 9, 9]))
     assert len(out) == 6
-    n1 = out[out["upc"] == "N/1"]
-    assert n1["id"].tolist() == ["a1", "a2", "a3"]                    # same ids -> the DB push updates them
-    assert n1["pci_value"].tolist() == [9, 9, 9]                      # fresh values
-    assert (n1["created_at"] == "2026-11-01").all() and (n1["updated_at"] == T1).all()
-    n2 = out[out["upc"] == "N/2"]
-    assert n2["id"].tolist() == ["b1", "b2", "b3"] and n2["pci_value"].tolist() == [5, 5, 5]   # untouched
+    assert out.loc[out["upc"] == "N/1", "pci_value"].tolist() == [9, 9, 9]          # fresh values
+    assert out.loc[out["upc"] == "N/2", "pci_value"].tolist() == [5, 5, 5]          # untouched
 
 
 def test_refresh_adds_new_survey_and_builds_from_scratch():
-    existing = trend_rows("N/1", ["a1", "a2", "a3"], [1, 1, 1])
-    created = trend_rows("N/3", ["c1", "c2", "c3"], [7, 7, 7]).drop(columns=["created_at", "updated_at"])
-    out = append.refresh_ris_trends_data(existing, created, run_time=T1)
-    assert out["id"].tolist() == ["a1", "a2", "a3", "c1", "c2", "c3"]
-    assert append.refresh_ris_trends_data(None, created, run_time=T1)["id"].tolist() == ["c1", "c2", "c3"]
+    created = trend_rows("N/3", [7, 7, 7])
+    out = append.refresh_ris_trends_data(trend_rows("N/1", [1, 1, 1]), created)
+    assert out["upc"].tolist() == ["N/1"] * 3 + ["N/3"] * 3
+    assert append.refresh_ris_trends_data(None, created)["pci_value"].tolist() == [7, 7, 7]
 
 
 def test_surveys_in_counts_distinct_surveys():

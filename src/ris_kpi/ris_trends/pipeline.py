@@ -5,8 +5,8 @@
 Only new surveys (ris_trends/append.py): reads the newest saved ris_trends_data (RisTrends.OUTPUT_ROOT,
 <root>/ris_trends_data.csv), keeps the silver rows (master_roughness_parent / master_rutting_parent, every
 UPC folder of RisTrends.SILVER_INPUT_DIR) of the surveys (upc + phase + cycle + detected_on) not in it yet, builds
-their rows, adds the DB id columns (upc_id, survey_id, survey_source_id, id; ris_trends/db_ids.py), appends them
-(created_at = updated_at = this run) and saves the table (common/storage.py). Existing
+their rows, adds the DB id columns (upc_id, survey_id, survey_source_id; ris_trends/db_ids.py), appends them
+and saves the table (common/storage.py). No id / created_at / updated_at (the DB sets them). Existing
 rows are never changed. Nothing saved yet -> every survey; no new survey -> nothing is calculated or written.
 
 Per grain (upc, source_system, detected_on, phase, cycle, zone, pavement_type), 3 rows:
@@ -18,7 +18,6 @@ Per grain (upc, source_system, detected_on, phase, cycle, zone, pavement_type), 
 """
 import logging
 import time
-from datetime import datetime
 
 from ris_kpi import config
 from ris_kpi.common.db_tables import load_db_tables
@@ -34,7 +33,7 @@ from ris_kpi.ris_trends.loaders import filter_project_upcs, load_parent
 log = logging.getLogger(__name__)
 
 FINAL_COLUMNS = [
-    "id", "upc", "upc_id", "phase", "cycle", "pavement_type", "survey_id", "survey_source_id", "defect_detected_on",
+    "upc", "upc_id", "phase", "cycle", "pavement_type", "survey_id", "survey_source_id", "defect_detected_on",
     "pci_value", "roughness_average_mm_km", "average_rutting_depth_mm",
     "roughness_ca_category", "roughness_ca_threshold", "lane_length_roughness_ca",
     "roughness_irc_category", "roughness_irc_threshold", "lane_length_roughness_irc",
@@ -51,8 +50,8 @@ def combine(kpis, categories):
 
 
 def run_ris_trends(run_time=None):
-    """Returns the location of the saved ris_trends_data (also when nothing was written)."""
-    run_time = run_time or datetime.now()
+    """Returns the location of the saved ris_trends_data (also when nothing was written). run_time: not used (same
+    signature as the other steps)."""
     start = time.time()
     output_path = table_location(cfg.OUTPUT_ROOT, cfg.RIS_TRENDS_OUTPUT_NAME)
 
@@ -84,12 +83,12 @@ def run_ris_trends(run_time=None):
     created = drop_rows_without_ids(add_db_ids(rows, db_tables))[FINAL_COLUMNS]
     log.info("ris_trends_data of the new surveys — %s rows × %s cols", f"{len(created):,}", created.shape[1])
 
-    # --- 6. Appended to the saved ris_trends_data (created_at = updated_at = this run) -> ris_trends_data.csv ---
+    # --- 6. Appended to the saved ris_trends_data -> ris_trends_data.csv ---
     if created.empty and existing is not None:
         log.info("No row left for the new surveys — nothing written (%s unchanged)", output_path)
         return output_path
-    ris_trends_data = (refresh_ris_trends_data(existing, created, run_time) if cfg.REFRESH_SURVEYS
-                       else append_ris_trends_data(existing, created, run_time))
+    ris_trends_data = (refresh_ris_trends_data(existing, created) if cfg.REFRESH_SURVEYS
+                       else append_ris_trends_data(existing, created))
     path = save_run(ris_trends_data, cfg.OUTPUT_ROOT, cfg.RIS_TRENDS_OUTPUT_NAME)
     log.info("RIS trends done in %.1fs — %s", time.time() - start, path)
     return path

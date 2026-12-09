@@ -1,7 +1,6 @@
 """One log folder per survey, one log file per run of that survey (common/surveys.log_folder):
 
     logs/N_01001_03002_RJ_P1_C1_A/run_2026-12-02_143005.log                  ris-kpi run
-    logs/N_01001_03002_RJ_P1_C1_A/sync-db-ids_dry-run_2026-12-02_150210.log  ris-kpi sync-db-ids --dry-run
     logs/N_01001_03002_RJ_P1_C1_A/push_2026-12-02_151500.log                 db_push/push_to_db.py (written there)
     s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/logs/<same folder>/<same name>
 

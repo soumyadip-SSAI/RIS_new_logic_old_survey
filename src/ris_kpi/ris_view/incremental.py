@@ -13,8 +13,7 @@ A survey is one upc + phase + cycle + detected_on combination. The surveys in th
                                                                     final_status, only rows with a DB case
                                                                     (current_status found); others stay as they are
     intermediate_10m   INTERMEDIATE_KEY                             INTERMEDIATE_UPDATE (statuses)
-    ris_view_data      RIS_VIEW_KEY                                 RIS_VIEW_UPDATE (counts, affected lengths);
-                                                                    updated_at = this run on rows whose values changed
+    ris_view_data      RIS_VIEW_KEY                                 RIS_VIEW_UPDATE (counts, affected lengths)
 """
 import logging
 
@@ -78,9 +77,9 @@ def _row_key(df, key):
     return cols[0].str.cat(cols[1:], sep="|")
 
 
-def update_rows(base, fresh, key, columns, label, touch=None):
+def update_rows(base, fresh, key, columns, label):
     """base rows whose `key` is in fresh get fresh's `columns`; no row is added or removed. Both tables as text
-    (common/storage.as_text). touch = (column, value): set on the rows whose values changed (e.g. updated_at)."""
+    (common/storage.as_text)."""
     base_key, fresh_key = _row_key(base, key), _row_key(fresh, key)
     if fresh_key.duplicated().any():
         raise AssertionError(f"{label}: {int(fresh_key.duplicated().sum())} new rows share the key {key}")
@@ -97,8 +96,6 @@ def update_rows(base, fresh, key, columns, label, touch=None):
 
     out = base.copy()
     out.loc[hit, columns] = new_values
-    if touch is not None:
-        out.loc[out.index[hit][changed], touch[0]] = touch[1]
 
     missing = int((~fresh_key.isin(set(base_key))).sum())
     log.info("%s: %s / %s saved rows matched, %s with changed values, %s not matched (unchanged)", label,

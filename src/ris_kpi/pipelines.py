@@ -7,7 +7,7 @@ only for the id columns, not the defect statuses. When only defect statuses chan
 (ris_kpi.ris_view.run_ris_view / `ris-kpi status-update`).
 
 Outputs are saved as <root>/<table>.csv (common/storage.py; `ris-kpi run` sets the roots per survey,
-common/surveys.py); one run time is used for both steps (created_at / updated_at).
+common/surveys.py). No id / created_at / updated_at columns: the DB sets them (db_push/push_to_db.py).
 """
 import logging
 import time

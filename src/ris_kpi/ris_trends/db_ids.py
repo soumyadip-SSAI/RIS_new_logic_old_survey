@@ -1,4 +1,4 @@
-"""DB id columns and timestamps (same lookups as the main pipeline, ris_kpi/ris_trends/db_ids.py):
+"""DB id columns (same lookups as the main pipeline, ris_kpi/ris_trends/db_ids.py):
 
     upc_id            master_upc_project    upc = upc                                                 -> id
     survey_source_id  master_survey_system  source_system ('NSV') = system_code                       -> id
@@ -7,14 +7,12 @@
                                             (survey_date / defect_detected_on not used; survey_data_map not read).
                                             Several such ids for one upc + phase + cycle -> no survey_id
                                             (common/db_ids.survey_id_lookup)
-    id                random uuid4 per row (set when the survey's rows are appended)
-created_at / updated_at are set when the rows are appended (ris_trends/append.py).
+No `id` / `created_at` / `updated_at` columns: the DB push never writes them (the DB sets its own).
 
 Every lookup is de-duplicated on its key (first row kept, logged), so the joins never add rows. Rows whose id is not
 found are logged and, kept or dropped per id (KEEP_ROWS_WITHOUT_<ID> in .env, common/id_rules.py).
 """
 import logging
-import uuid
 
 import pandas as pd
 
@@ -76,8 +74,6 @@ def add_db_ids(df, db_tables):
     # survey_id on upc + phase + cycle (no date): wfm_survey_schedule 'Survey Final Approved' (common/db_ids.py)
     survey = survey_id_lookup(db_tables["wfm_survey_schedule"])
     df = _join(df, survey, SURVEY_ID_KEYS, "survey_id", SURVEY_KEYS)
-
-    df["id"] = [str(uuid.uuid4()) for _ in range(len(df))]
     return df.drop(columns=["_upc", "_src", "_phase", "_cycle"])
 
 

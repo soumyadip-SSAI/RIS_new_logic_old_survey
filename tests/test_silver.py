@@ -111,7 +111,7 @@ def test_cli_scope_options(tmp_path, monkeypatch):
 
     listed = tmp_path / "list.csv"
     listed.write_bytes(UPC_LIST.encode())
-    assert len(cli.apply_scope(parse(["sync-db-ids", "--upc-list", str(listed)]))[0]) == 2
+    assert len(cli.apply_scope(parse(["run", "--upc-list", str(listed)]))[0]) == 2
     monkeypatch.setattr(config, "UPC_LIST_FILE", listed)
     monkeypatch.setattr(config, "CONSIDER_UPC_LIST", True)
     surveys, _ = cli.apply_scope(parse(["run"]))                         # default: the config list file

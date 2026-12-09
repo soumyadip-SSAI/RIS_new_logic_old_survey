@@ -1,10 +1,8 @@
 """Command line entry point: `ris-kpi <command>` (or `python -m ris_kpi <command>`).
 
-    ris-kpi run                     # per survey: ris_view + ris_trends from scratch, sync-db-ids, save to its folder
-    ris-kpi sync-db-ids --dry-run   # per survey: report the DB ids the saved files would take, nothing saved
-    ris-kpi sync-db-ids             # per survey: copy the DB ids into the saved files again
+    ris-kpi run                     # per survey: ris_view + ris_trends from scratch, save to its folder
 
-Surveys (both commands), one at a time; a failed survey is logged and the next one still runs:
+Surveys, one at a time; a failed survey is logged and the next one still runs:
     default            the rows of upc_to_run.csv (UPC_LIST_FILE in .env): upc, phase, cycle, zone, all filled
     --upc-list FILE    the rows of another CSV
     --zone A --phase 1 --cycle 1 --upc N/01001/03002/RJ    one survey (all four)
@@ -76,12 +74,7 @@ def _build_parser():
     parser = argparse.ArgumentParser(prog="ris-kpi", description="RIS KPI of processed surveys, one survey at a time.")
     sub = parser.add_subparsers(dest="command", required=True)
     scope = [_scope_parser()]
-    sub.add_parser("run", parents=scope, help="per survey: ris_view + ris_trends, sync-db-ids, save to its folder")
-    sync = sub.add_parser("sync-db-ids", parents=scope,
-                          help="per survey: copy id / created_at of ris_view_kpi / ris_trends_kpi (DB export) into "
-                               "its saved ris_view_data / ris_trends_data")
-    sync.add_argument("--dry-run", action="store_true", help="report only, nothing saved")
-    sync.add_argument("--only", nargs="+", choices=["ris_view", "ris_trends"], help="these tables only")
+    sub.add_parser("run", parents=scope, help="per survey: ris_view + ris_trends, save to its folder")
     return parser
 
 
@@ -89,7 +82,7 @@ def run_one(args, survey, label, number, total):
     """One survey with its own log file; True when it succeeded."""
     from ris_kpi.common import run_log
     from ris_kpi.common.silver import describe
-    from ris_kpi.common.surveys import log_folder, run_survey, sync_survey
+    from ris_kpi.common.surveys import log_folder, run_survey
 
     start = time.time()
     with run_log.survey_log(log_folder(survey), label) as path:
@@ -97,11 +90,8 @@ def run_one(args, survey, label, number, total):
         log.info("%s | survey %s of %s: %s", label, number, total, describe(survey))
         log_settings()
         try:
-            if args.command == "run":
-                run_survey(survey, run_time=datetime.now())
-                ok = True
-            else:
-                ok = sync_survey(survey, dry_run=args.dry_run, only=args.only)
+            run_survey(survey, run_time=datetime.now())
+            ok = True
         except Exception:
             log.exception("%s FAILED for %s", label, describe(survey))
             ok = False
@@ -113,7 +103,7 @@ def run_one(args, survey, label, number, total):
 def main(argv=None):
     args = _build_parser().parse_args(argv)
     setup_logging()
-    label = args.command + ("_dry-run" if getattr(args, "dry_run", False) else "")
+    label = args.command
     try:
         surveys, source = apply_scope(args)
     except Exception:

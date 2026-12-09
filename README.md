@@ -13,12 +13,15 @@
 > **DB push (`db_push/push_to_db.py`):** a row is matched to the DB on its match columns, not on `id`. A matched row
 > gets only its count / length / KPI columns and `updated_at` updated, and a new row is inserted with the listed
 > columns only, with the DB's own `id` / `created_at` / `updated_at`. See `db_push/README.md`.
+>
+> **No `id` / `created_at` / `updated_at` in the output files:** `ris_view_data.csv` and `ris_trends_data.csv` don't
+> have these columns (the push never writes them; the DB sets them). sync-db-ids is removed with them: there is
+> nothing to copy any more.
 
 Gold for the surveys already processed into silver, run by hand (no cron), **one survey at a time**:
 
 1. List the surveys in `upc_to_run.csv` (`upc`, `phase`, `cycle`, `zone`; one survey or several).
-2. `ris-kpi run`: for every survey, calculate the KPIs, take the DB ids of rows already in the DB (sync-db-ids), and
-   save everything to the survey's own folder.
+2. `ris-kpi run`: for every survey, calculate the KPIs and save everything to the survey's own folder.
 3. `python db_push/push_to_db.py`: dry run for the same surveys; check it.
 4. `python db_push/push_to_db.py --dry-run false`: push them to the DB.
 
@@ -41,15 +44,14 @@ to S3. The KPI logic comes from `RIS_View_new_logic_modular` / `RIS_Trends_new_l
 
 | Command | What it does, per survey | Writes |
 |---|---|---|
-| `ris-kpi run` | ris_view + ris_trends from scratch, then sync-db-ids, then save | the survey's folder (every table), its log folder |
-| `ris-kpi sync-db-ids [--dry-run]` | sync-db-ids again on the saved files (e.g. after the DB export was refreshed) | `ris_view_data.csv`, `ris_trends_data.csv` of the survey's folder |
+| `ris-kpi run` | ris_view + ris_trends from scratch, then save | the survey's folder (every table), its log folder |
 | `python db_push/push_to_db.py [--dry-run false]` | all the listed surveys in one push (one transaction) | the DB; `push_<time>.log` in every survey's log folder |
 
 ## Where the data lives (`s3://dhms-new-stgae/...`)
 
 | | S3 location | Contents |
 |---|---|---|
-| in | `NSV/DHMS/DIC_Staging/Latest/` | DB tables from the DB export job: `dlm_defect_case`, `udm_defect_reference` (statuses), `master_upc_project`, `master_survey_system`, `wfm_survey_schedule`, `master_defect_type` (UPC filter, UPC lengths, DB id columns), `ris_view_kpi` / `ris_trends_kpi` (sync-db-ids) |
+| in | `NSV/DHMS/DIC_Staging/Latest/` | DB tables from the DB export job: `dlm_defect_case`, `udm_defect_reference` (statuses), `master_upc_project`, `master_survey_system`, `wfm_survey_schedule`, `master_defect_type` (UPC filter, UPC lengths, DB id columns) |
 | in | `DHMS/NSV/Silver/` | silver tables (parquet), one folder per survey: `Zone=/Phase=/Cycle=/UPC=/dlm_kpi_new/` |
 | out | `DHMS/NSV/Gold/Processed_surveys/Zone=/Phase=/Cycle=/UPC=/` | one folder per survey, every output table (see below) |
 | out | `DHMS/NSV/Gold/Processed_surveys/logs/<UPC>_P<phase>_C<cycle>_<zone>/` | one folder per survey, one log file per run (see [Run logs](#run-logs)) |
@@ -77,11 +79,10 @@ s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/
 ```
 
 - **Run again:** a survey is always calculated from scratch, in an empty temporary folder; its files then **replace**
-  the files in its folder. Nothing of an earlier run is read. The DB ids are kept by sync-db-ids (the rows already in
-  the DB take their DB `id` / `created_at`), so the push updates them instead of inserting them again.
-- **A failed survey** (a step or sync-db-ids failed) saves nothing: its folder stays as it was. The next survey of the
-  list still runs.
-- **One time per survey run:** `created_at` / `updated_at` of new rows, and the log file name.
+  the files in its folder. Nothing of an earlier run is read. The push finds the rows already in the DB on their
+  match columns (`db_push/README.md`), so it updates them instead of inserting them again.
+- **A failed survey** (a step failed) saves nothing: its folder stays as it was. The next survey of the list still
+  runs.
 
 ## Survey list (`upc_to_run.csv`)
 
@@ -154,7 +155,6 @@ A run of several surveys writes one file per survey, each with only that survey'
 | Command | Log file, e.g. in `logs/N_01001_03002_RJ_P1_C1_A/` |
 |---|---|
 | `ris-kpi run` | `run_2026-12-02_143005.log` |
-| `ris-kpi sync-db-ids --dry-run` / `ris-kpi sync-db-ids` | `sync-db-ids_dry-run_<time>.log` / `sync-db-ids_<time>.log` |
 | `python db_push/push_to_db.py` / `... --dry-run false` | `push_dry-run_<time>.log` / `push_<time>.log` (the same file in every listed survey's folder) |
 
 - **S3 copy:** `s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys/logs/<same folder>/<same name>` (`LOG_S3_URI`), made when the survey ends, also when it failed. A failed copy is a warning only; the local file stays.
@@ -177,9 +177,9 @@ Run settings live in `.env` in the repository root.
 | `UPC_LIST_FILE` | `upc_to_run.csv` | survey list (`upc`, `phase`, `cycle`, `zone`), relative to the repository root or absolute; read by `ris-kpi` and by `db_push` |
 | `KEEP_ROWS_WITHOUT_UPC_ID` | `False` | rows with an empty `upc_id`. `True`: kept with it empty; UPCs not in `master_upc_project` are then not filtered out (empty UPC lengths). `False`: dropped, and those UPCs are left out |
 | `KEEP_ROWS_WITHOUT_DEFECT_TYPE_ID` | `True` | `ris_view_data` rows with an empty `defect_type_id` (Total rows never have one and are never dropped for it). `True`: kept. `False`: dropped |
-| `KEEP_ROWS_WITHOUT_SURVEY_ID` | `False` (`True` in `.env`) | rows with an empty `survey_id`. `True`: kept with it empty and pushed as NULL (see [DB ids](#db-ids-of-existing-rows-sync-db-ids)). `False`: dropped |
+| `KEEP_ROWS_WITHOUT_SURVEY_ID` | `False` (`True` in `.env`) | rows with an empty `survey_id`. `True`: kept with it empty and pushed as NULL (see [Old surveys without a survey_id](#old-surveys-without-a-survey_id)). `False`: dropped |
 | `KEEP_ROWS_WITHOUT_SURVEY_SOURCE_ID` | `False` (`True` in `.env`) | rows with an empty `survey_source_id`. `True`: kept with it empty. `False`: dropped |
-| `S3_DB_TABLES_DIR` | the current DB export folder | input: DB tables (`dlm_defect_case`, `udm_defect_reference`, `master_upc_project`, ..., `ris_view_kpi`, `ris_trends_kpi`) |
+| `S3_DB_TABLES_DIR` | the current DB export folder | input: DB tables (`dlm_defect_case`, `udm_defect_reference`, `master_upc_project`, `master_survey_system`, `wfm_survey_schedule`, `master_defect_type`) |
 | `S3_SILVER_INPUT_DIR` | `s3://dhms-new-stgae/DHMS/NSV/Silver` | input: silver tables, `Zone=/Phase=/Cycle=/UPC=` folders |
 | `S3_GOLD_OUTPUT_DIR` | `s3://dhms-new-stgae/DHMS/NSV/Gold/Processed_surveys` | output: one `Zone=/Phase=/Cycle=/UPC=` folder per survey; `db_push` reads the same folders |
 | `LOG_DIR` | `logs` | folder of the run logs (one sub-folder per survey), relative to the repository root or absolute |
@@ -191,11 +191,9 @@ Each survey's log starts with the settings used, for example `Settings: .../.env
 ## Commands
 
 ```bash
-ris-kpi run                         # every survey of upc_to_run.csv: calculate, sync-db-ids, save
+ris-kpi run                         # every survey of upc_to_run.csv: calculate, save
 ris-kpi run --upc-list other.csv    # the surveys of another CSV (upc, phase, cycle, zone)
 ris-kpi run --zone A --phase 1 --cycle 1 --upc N/01001/03002/RJ   # one survey (all four)
-ris-kpi sync-db-ids --dry-run       # saved survey folders: report which rows would take a DB id / created_at
-ris-kpi sync-db-ids                 # copy them and save (same survey options as run)
 ```
 
 ## Steps
@@ -258,11 +256,10 @@ One row per survey, defect type (plus `Total`), pavement group and status (`open
   | `survey_source_id` | `master_survey_system` | source_system (`NSV`) = `system_code` → `id` |
   | `survey_id` | `wfm_survey_schedule` | upc + phase + cycle = `upc` + `survey_phase` + `survey_cycle`, `current_status` 'Survey Final Approved' → `id` |
   | `defect_type_id` | `master_defect_type` | survey_system + asset_type + defect_name (as before; Rutting `PAVEMENT`, else `Flexible Pavement`; `Total`: none) |
-  | `id` | — | a random uuid4 per row, set on INSERT and kept by UPDATE runs |
 
   Rows with an empty id are kept or dropped per id, logged either way: `KEEP_ROWS_WITHOUT_UPC_ID`, `KEEP_ROWS_WITHOUT_DEFECT_TYPE_ID`, `KEEP_ROWS_WITHOUT_SURVEY_ID`, `KEEP_ROWS_WITHOUT_SURVEY_SOURCE_ID` in `.env` (`True` = kept with the id empty, `False` = dropped; `src/ris_kpi/common/id_rules.py`), for ris_view_data and ris_trends_data.
 - **Columns:**
-  `id, survey_source_id, upc, upc_id, phase, cycle, defect_detected_on, survey_id, defect_type, defect_type_id, pavement_type, status, upc_length_km, upc_lane_length_km, total_defects_ca, affected_length_ca_m, affected_length_ca_km, created_at, updated_at`.
+  `survey_source_id, upc, upc_id, phase, cycle, defect_detected_on, survey_id, defect_type, defect_type_id, pavement_type, status, upc_length_km, upc_lane_length_km, total_defects_ca, affected_length_ca_m, affected_length_ca_km` (no `id` / `created_at` / `updated_at`: the DB sets them).
 
 ### `ris_trends_data` (`ris_trends/`)
 - **Grain:** upc, source_system, detected_on, phase, cycle, zone, pavement_type. Each grain gives 3 rows.
@@ -277,16 +274,15 @@ One row per survey, defect type (plus `Total`), pavement group and status (`open
   | 3 | empty | empty | empty |
 
 - **IRC columns:** `<defect>_irc_category` is Good / Poor / Fair. `<defect>_irc_threshold` and `lane_length_<defect>_irc` are empty.
-- **DB ids:** `upc_id`, `survey_source_id`, `survey_id` as above, and `id` = uuid4. Rows without one of the three DB ids are dropped.
-- **Columns:** the same as the old `ris_trends_data` (`zone` / `source_system` are not written).
+- **DB ids:** `upc_id`, `survey_source_id`, `survey_id` as above. Rows without one of them are kept or dropped per `KEEP_ROWS_WITHOUT_<ID>`.
+- **Columns:** `upc, upc_id, phase, cycle, pavement_type, survey_id, survey_source_id, defect_detected_on, pci_value, roughness_average_mm_km, average_rutting_depth_mm`, then the CA / IRC category, threshold and lane length columns of roughness and rutting (`zone` / `source_system` are not written; no `id` / `created_at` / `updated_at`).
 
 ## One survey run (scenario 1)
 
 The RIS view was written for incremental runs (insert new surveys, update existing ones). Here every survey starts in
 an empty folder, so it is always **scenario 1** (`ris_view/pipeline.py`):
 
-1. **INSERT:** silver status every row `Open` (no DB lookup), `intermediate_10m_data`, `ris_view_data` rows with
-   `created_at` = `updated_at` = run time.
+1. **INSERT:** silver status every row `Open` (no DB lookup), `intermediate_10m_data`, `ris_view_data` rows.
 2. **UPDATE:** the statuses from `udm_defect_reference` / `dlm_defect_case` are put on the rows just written; the
    counts / affected lengths of `ris_view_data` follow.
 
@@ -298,32 +294,14 @@ an empty folder, so it is always **scenario 1** (`ris_view/pipeline.py`):
 
 `ris_trends_data` is calculated for the survey (`ris_trends/`) and written whole.
 
-## DB ids of existing rows (sync-db-ids)
+## Old surveys without a survey_id
 
-Part of `ris-kpi run` (after the calculation, before saving); `ris-kpi sync-db-ids` runs it again on the saved folders.
-It compares, per survey:
-- **run_data:** the survey's `ris_view_data` / `ris_trends_data`;
-- **kpi_data:** the DB exports `ris_view_kpi` / `ris_trends_kpi` in `NSV/DHMS/DIC_Staging/Latest/`.
+With `KEEP_ROWS_WITHOUT_SURVEY_ID=True`:
+- `ris-kpi run` keeps the rows of a survey with no 'Survey Final Approved' row in `wfm_survey_schedule`, with `survey_id` empty. Rows without `upc_id` / `survey_source_id` follow their own settings.
+- The push writes the empty `survey_id` as NULL. A dummy id is not possible: in the DB `survey_id` is a `uuid` with a foreign key to `wfm_survey_schedule`.
+- The push matches an empty `survey_id` with the DB's NULL, so after the first push these rows are found again on the other match columns and later pushes update them.
 
-A run_data row whose key matches a kpi_data row takes that row's `id` and `created_at`, so the push UPDATEs it
-instead of inserting a second row. Rows without a match keep their own new `id` (INSERT). The files are overwritten in
-place with the same names.
-
-| Table | Key |
-|---|---|
-| `ris_view_data` | `survey_source_id`, `upc_id`, `defect_detected_on`, `survey_id`, `defect_type_id`, `status` |
-| `ris_trends_data` | `upc_id`, `survey_id`, `survey_source_id`, `defect_detected_on`, `pavement_type`, `roughness_ca_category`, `roughness_irc_category`, `rutting_ca_category`, `rutting_irc_category` |
-
-- **Previous run first:** before the DB sync, the new files take `id` / `created_at` of the survey's previous run
-  (the files in its folder, same key). A survey pushed and run again before the DB export has the pushed rows still
-  keeps its ids, so the push updates those rows instead of inserting them a second time. The DB sync runs after it
-  and wins.
-- **Old surveys without a `survey_id`** (`KEEP_ROWS_WITHOUT_SURVEY_ID=True`):
-  - `ris-kpi run` keeps the rows of a survey with no 'Survey Final Approved' row in `wfm_survey_schedule`, with `survey_id` empty. Rows without `upc_id` / `survey_source_id` follow their own settings.
-  - The push writes the empty `survey_id` as NULL. A dummy id is not possible: in the DB `survey_id` is a `uuid` with a foreign key to `wfm_survey_schedule`.
-  - sync-db-ids matches an empty `survey_id` with the DB's NULL, so after the first push these rows are found again on the other key columns and later pushes update them.
-
-The DB push (`db_push/`, see its README) reads the survey folders of the list. Columns the CSV doesn't have, such as the IRC columns of `ris_view_kpi`, are skipped.
+The DB push (`db_push/`, see its README) reads the survey folders of the list and inserts / updates only the listed columns.
 
 ## Local runs
 
@@ -353,8 +331,7 @@ Unit tests (`pytest`) use an in-memory S3 stand-in and need no AWS access.
 │   │   ├── intermediate.py     # step 2   <- intermediate_10m.py
 │   │   ├── view.py             # step 3   <- view_table.py, db_ids.py, project_master.py
 │   │   └── loaders.py
-│   ├── ris_trends/             # pipeline.py, loaders.py, kpi_metrics.py, categories.py, db_ids.py, append.py, spark.py
-│   └── tools/db_ids_sync.py    # sync-db-ids
+│   └── ris_trends/             # pipeline.py, loaders.py, kpi_metrics.py, categories.py, db_ids.py, append.py, spark.py
 ├── db_push/                    # standalone DB push of the listed surveys (dry run / live)
 ├── logs/                       # run logs, one folder per survey (not in git; copied to S3)
 └── tests/

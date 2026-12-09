@@ -17,8 +17,8 @@ FOLDER = "N_01001_03002_RJ_P1_C1_A"
 def test_log_name_and_path(monkeypatch, tmp_path):
     assert run_log.log_name("run", NOW) == "run_2026-12-02_143005.log"
     monkeypatch.setattr(config, "LOG_DIR", tmp_path / "logs")
-    assert run_log.log_path(FOLDER, "sync-db-ids_dry-run", NOW) == \
-        tmp_path / "logs" / FOLDER / "sync-db-ids_dry-run_2026-12-02_143005.log"
+    assert run_log.log_path(FOLDER, "push_dry-run", NOW) == \
+        tmp_path / "logs" / FOLDER / "push_dry-run_2026-12-02_143005.log"
 
 
 def test_copy_to_s3(monkeypatch, tmp_path):
@@ -71,18 +71,6 @@ def test_cli_one_log_per_survey(monkeypatch, tmp_path):
     assert "RuntimeError: boom" in bad_text and "run FAILED" in bad_text and "N/01001/03002/RJ" not in bad_text
     assert [uri for _, uri in uploads] == [f"s3://b/logs/{FOLDER}/{ok_log.name}",
                                            f"s3://b/logs/N_01005_01009_HR_P1_C2_B/{bad_log.name}"]
-
-
-def test_cli_sync_dry_run_log_name(monkeypatch, tmp_path):
-    monkeypatch.setattr(config, "LOG_DIR", tmp_path / "logs")
-    monkeypatch.setattr(config, "LOG_S3_URI", "")
-    calls = []
-    monkeypatch.setattr(surveys, "sync_survey", lambda survey, dry_run, only: calls.append(dry_run) or True)
-    with pytest.raises(SystemExit) as end:
-        cli.main(["sync-db-ids", "--dry-run", "--zone", "A", "--phase", "1", "--cycle", "1",
-                  "--upc", "N/01001/03002/RJ"])
-    assert end.value.code == 0 and calls == [True]
-    assert len(list((tmp_path / "logs" / FOLDER).glob("sync-db-ids_dry-run_*.log"))) == 1
 
 
 def test_cli_incomplete_survey_is_refused(monkeypatch, tmp_path):

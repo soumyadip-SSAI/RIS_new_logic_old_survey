@@ -6,7 +6,6 @@ import pytest
 from ris_kpi import config, pipelines
 from ris_kpi.common import storage, surveys
 from ris_kpi.common.silver import make_scope, scope_folders
-from ris_kpi.tools import db_ids_sync
 
 from test_run_log import push_module, write_list
 
@@ -33,7 +32,6 @@ def test_survey_context_sets_and_restores_the_roots(tmp_path):
         assert config.RisView.SILVER_STATUS_ROOT == config.RisView.INTERMEDIATE_ROOT == tmp_path
         assert config.RisView.KPI_OUTPUT_ROOT == config.RisTrends.OUTPUT_ROOT == tmp_path
         assert config.SILVER_SCOPE == [SURVEY]
-        assert db_ids_sync.run_root(db_ids_sync.TABLES["ris_trends"]) == tmp_path
     assert (config.RisView.KPI_OUTPUT_ROOT, config.RisTrends.OUTPUT_ROOT, config.SILVER_SCOPE) == before
 
 
@@ -41,7 +39,7 @@ def test_survey_context_sets_and_restores_the_roots(tmp_path):
 def fake_pipeline(monkeypatch, tmp_path):
     """Steps that write into the survey's (temporary) roots; the output folder is tmp_path/gold."""
     monkeypatch.setattr(config, "GOLD_OUTPUT_DIR", tmp_path / "gold")
-    state = {"fail": None, "sync_ok": True, "seen": []}
+    state = {"fail": None, "seen": []}
 
     def step(name):
         def run(run_time):
@@ -51,7 +49,6 @@ def fake_pipeline(monkeypatch, tmp_path):
             storage.save_run(pd.DataFrame({"id": [name]}), config.RisView.KPI_OUTPUT_ROOT, f"{name}_data")
         return run
     monkeypatch.setattr(pipelines, "STEPS", {"ris_view": (step("ris_view"), []), "ris_trends": (step("ris_trends"), [])})
-    monkeypatch.setattr(db_ids_sync, "run_sync", lambda only=None, dry_run=False: state["sync_ok"])
     return state
 
 
@@ -67,12 +64,8 @@ def test_run_survey_saves_every_file_to_the_survey_folder(fake_pipeline, tmp_pat
     assert fake_pipeline["seen"][0] is None
 
 
-@pytest.mark.parametrize("failure", ["step", "sync"])
-def test_failed_survey_saves_nothing(fake_pipeline, tmp_path, failure):
-    if failure == "step":
-        fake_pipeline["fail"] = "ris_trends"
-    else:
-        fake_pipeline["sync_ok"] = False
+def test_failed_survey_saves_nothing(fake_pipeline, tmp_path):
+    fake_pipeline["fail"] = "ris_trends"
     with pytest.raises(RuntimeError, match="nothing saved"):
         surveys.run_survey(SURVEY, run_time=None)
     assert not (tmp_path / "gold").exists()
@@ -111,19 +104,3 @@ def test_push_reads_and_stacks_every_survey(tmp_path, capsys):
     df, missing = push.read_surveys_table(cfg, [one, three], str(tmp_path))
     assert df["id"].tolist() == ["a"] and len(missing) == 1 and "UPC=N_3" in missing[0]
     assert "!! N/3 phase 1 cycle 1 zone A: no" in capsys.readouterr().out
-
-
-def test_rerun_keeps_the_ids_of_the_previous_run(tmp_path):
-    """Run again before the DB export has the pushed rows: the new files take the previous run's ids on the
-    sync-db-ids key; new rows keep their new id."""
-    key = db_ids_sync.TABLES["ris_view"]["key"]
-
-    def rows(ids, statuses, created):
-        df = pd.DataFrame({c: "x" for c in key}, index=range(len(ids)))
-        return df.assign(id=ids, status=statuses, created_at=created)
-    new, previous = tmp_path / "new", tmp_path / "previous"
-    storage.save_run(rows(["n1", "n2"], ["open", "close"], "2026-12-03"), new, "ris_view_data")
-    storage.save_run(rows(["p1"], ["open"], "2026-12-01"), previous, "ris_view_data")
-    surveys.carry_previous_ids(new, previous)
-    out = storage.read_text(storage.table_location(new, "ris_view_data"))
-    assert out["id"].tolist() == ["p1", "n2"] and out["created_at"].tolist() == ["2026-12-01", "2026-12-03"]

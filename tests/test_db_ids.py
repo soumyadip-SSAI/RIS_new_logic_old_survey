@@ -1,5 +1,4 @@
 """DB id columns of ris_view_data / ris_trends_data, and the UPC lengths from master_upc_project."""
-import uuid
 
 import pandas as pd
 
@@ -47,9 +46,10 @@ def test_view_ids_fallback_and_dropped_rows():
     assert out["survey_id"].unique().tolist() == ["s1"]                    # same id on two rows: one survey
     assert out["defect_type_id"].tolist()[:3] == ["d-pot", "d-crack-rigid", "d-rut-flex"]
     assert pd.isna(out["defect_type_id"].iloc[3])                          # Total: no defect type id
-    assert out["id"].is_unique and str(uuid.UUID(out["id"].iloc[0])) == out["id"].iloc[0]
-    final = view_ids.finalize(out.assign(created_at="t", updated_at="t"))
+    assert "id" not in out.columns                                         # the DB sets its own id
+    final = view_ids.finalize(out)
     assert final.columns.tolist() == view_ids.FINAL_COLUMNS and "zone" not in final.columns
+    assert not {"id", "created_at", "updated_at"} & set(final.columns)
 
 
 def test_trends_ids_and_dropped_rows():
@@ -58,7 +58,7 @@ def test_trends_ids_and_dropped_rows():
     out = trends_ids.drop_rows_without_ids(trends_ids.add_db_ids(rows, DB))
     assert out["upc"].tolist() == ["N/1"]                                  # N/2: no survey id -> dropped
     assert out[["upc_id", "survey_id", "survey_source_id"]].iloc[0].tolist() == ["11", "s1", "9"]
-    assert "created_at" not in out.columns                                 # set when appended
+    assert not {"id", "created_at", "updated_at"} & set(out.columns)        # the DB sets them
     kept = trends_ids.drop_rows_without_ids(trends_ids.add_db_ids(rows, DB), keep={"survey_id": True})
     assert kept["upc"].tolist() == ["N/1", "N/2"] and pd.isna(kept["survey_id"].iloc[1])   # KEEP_ROWS_WITHOUT_SURVEY_ID
 
@@ -202,10 +202,8 @@ def test_refresh_replaces_stale_ids_on_saved_rows():
     saved = pd.DataFrame({"survey_source_id": ["9", "9", "9", "9", "unknown"],
                           "defect_type": ["Roughness", "Ravelling", "Pothole", "Total", "Pothole"],
                           "pavement_type": ["", "", "", "", ""],
-                          "defect_type_id": ["stale-1", "stale-2", "d-pot", None, "keep-me"],
-                          "updated_at": ["t0"] * 5})
-    out = view_ids.refresh_defect_type_ids(saved, db, touch=("updated_at", "t1"))
+                          "defect_type_id": ["stale-1", "stale-2", "d-pot", None, "keep-me"]})
+    out = view_ids.refresh_defect_type_ids(saved, db)
     assert out["defect_type_id"].tolist()[:3] == ["new-rough", "new-rav", "d-pot"]
     assert out["defect_type_id"].iloc[3] is None                         # Total: none
     assert out["defect_type_id"].iloc[4] == "keep-me"                    # unknown survey system: left as saved
-    assert out["updated_at"].tolist() == ["t1", "t1", "t0", "t0", "t0"]  # touched only where the id changed

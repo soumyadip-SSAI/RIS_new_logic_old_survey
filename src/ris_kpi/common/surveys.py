@@ -11,11 +11,9 @@ db_push/push_to_db.py builds the same two names (it does not import ris_kpi; tes
   1. every pipeline root (config.RisView / config.RisTrends) points at a new empty temporary folder and the silver
      scope is this survey only, so the survey is calculated from scratch (ris_view scenario 1: rows inserted 'Open',
      then the statuses from the DB tables)
-  2. id / created_at of the survey's previous run, when its folder has one (carry_previous_ids), then sync-db-ids on
-     the temporary files (id / created_at of the rows already in the DB, tools/db_ids_sync.py; the DB wins)
-  3. only when 1 and 2 succeeded: every file is copied to the survey's output folder (replacing the earlier run).
+  2. only when 1 succeeded: every file is copied to the survey's output folder (replacing the earlier run).
      A failed survey leaves its output folder as it was.
-`ris-kpi sync-db-ids` points the roots at the survey's output folder and syncs the files there in place.
+The files have no id / created_at / updated_at: db_push/push_to_db.py matches the DB rows on their business columns.
 """
 import logging
 import tempfile
@@ -23,7 +21,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ris_kpi import config
-from ris_kpi.common import s3, storage
+from ris_kpi.common import s3
 from ris_kpi.common.io import join
 from ris_kpi.common.silver import PARTITIONS, describe, run_scopes, scope_folders
 
@@ -85,36 +83,10 @@ def publish(folder, target):
     return names
 
 
-def carry_previous_ids(folder, target):
-    """id / created_at of the survey's previous run (<target>/ris_view_data.csv, ris_trends_data.csv) copied into the
-    new files in folder, on the sync-db-ids keys. A pushed survey that is run again before the DB export has its rows
-    keeps the ids it was pushed with, so the next push updates those rows instead of inserting them again
-    (sync-db-ids runs after this and wins). No previous file: nothing to do."""
-    from ris_kpi.tools.db_ids_sync import TABLES, copy_db_ids, log_report
-
-    for name, cfg in TABLES.items():
-        current = storage.find_latest(folder, cfg["run_name"])
-        previous = storage.find_latest(target, cfg["run_name"])
-        if current is None or previous is None:
-            log.info("%s: no previous run saved in %s — new ids kept", name, target)
-            continue
-        run_data = storage.read_text(current, empty_as_null=False)
-        try:
-            out, report = copy_db_ids(run_data, storage.read_text(previous, empty_as_null=False), cfg["key"],
-                                      f"{name} (previous run)")
-        except KeyError as e:                       # a previous file without the key columns: not used
-            log.warning("%s: previous run %s not used: %s", name, previous, e)
-            continue
-        log_report(f"{name} (previous run {previous})", report, ["upc_id", "survey_id", "defect_detected_on"])
-        if report["changed"]:
-            storage.write_csv(out, current)
-
-
 def run_survey(survey, run_time):
-    """Calculate one survey from scratch, sync the DB ids, then save it to its output folder (see the module doc).
+    """Calculate one survey from scratch, then save it to its output folder (see the module doc).
     Raises when any part fails (nothing saved then). Returns the output folder."""
     from ris_kpi import pipelines
-    from ris_kpi.tools.db_ids_sync import run_sync
 
     target = output_dir(survey)
     with tempfile.TemporaryDirectory(prefix="ris_kpi_survey_") as tmp, survey_context(survey, tmp):
@@ -122,22 +94,7 @@ def run_survey(survey, run_time):
         failed = [name for name, (status, _, _) in results.items() if status != "OK"]
         if failed:
             raise RuntimeError(f"{', '.join(failed)} failed — nothing saved to {target}")
-        log.info("%s ids of the previous run %s", "=" * 25, "=" * 25)
-        carry_previous_ids(tmp, target)
-        log.info("%s sync-db-ids %s", "=" * 25, "=" * 25)
-        if not run_sync():
-            raise RuntimeError(f"sync-db-ids failed — nothing saved to {target}")
         log.info("%s save %s", "=" * 25, "=" * 25)
         names = publish(tmp, target)
     log.info("Survey %s saved to %s: %s", describe(survey), target, ", ".join(names))
     return target
-
-
-def sync_survey(survey, dry_run=False, only=None):
-    """sync-db-ids on the files in the survey's output folder (in place). Returns True when it succeeded."""
-    from ris_kpi.tools.db_ids_sync import run_sync
-
-    target = output_dir(survey)
-    log.info("Survey folder: %s", target)
-    with survey_context(survey, target):
-        return run_sync(only=only, dry_run=dry_run)

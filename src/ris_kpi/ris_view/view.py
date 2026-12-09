@@ -6,17 +6,15 @@ lengths; ID_DB_TABLES: DB id columns), builds the rows (ris_view/view_table.py),
 (ris_view/db_ids.py) and saves <RisView.KPI_OUTPUT_ROOT>/ris_view_data.csv (the survey's folder).
 ris_view/pipeline.py runs it in one of two modes (ris_view/incremental.py):
 
-  INSERT (new surveys)  calculated for the new surveys only -> rows added to the newest saved ris_view_data,
-                        created_at = updated_at = this run
+  INSERT (new surveys)  calculated for the new surveys only -> rows added to the newest saved ris_view_data
   UPDATE (all surveys)  calculated for every survey -> only the counts / affected lengths (RIS_VIEW_UPDATE) of the
                         matching rows (RIS_VIEW_KEY) of the newest saved ris_view_data are updated; every other
-                        column stays as it is, updated_at = this run on the rows whose values changed. No row is
-                        added. No saved table yet -> saved whole.
+                        column stays as it is. No row is added. No saved table yet -> saved whole.
+No id / created_at / updated_at columns (the DB sets them; db_push/push_to_db.py sets updated_at on updated rows).
 
     ris-kpi ris-view --step view        # this step only (UPDATE)
 """
 import logging
-from datetime import datetime
 
 from ris_kpi import config
 from ris_kpi.common.db_tables import load_db_tables
@@ -43,9 +41,8 @@ COUNT_TABLES = {
 
 
 def run(mode=UPDATE, surveys=None, run_time=None):
-    """mode INSERT / UPDATE; surveys: survey keys to calculate (None = all); run_time: time of the run.
-    Returns the saved ris_view_data."""
-    run_time = run_time or datetime.now()  # one time per run (pipeline.py): created_at / updated_at
+    """mode INSERT / UPDATE; surveys: survey keys to calculate (None = all); run_time: not used (same signature as
+    the other steps). Returns the saved ris_view_data."""
 
     # --- 1. Sources: newest saved silver status / intermediate_10m_data (only the surveys to calculate) ---
     tables = {defect: keep_surveys(load_status_table(cfg.SILVER_STATUS_ROOT, name), surveys, SILVER_SURVEY)
@@ -65,17 +62,16 @@ def run(mode=UPDATE, surveys=None, run_time=None):
 
     # --- 4. DB ids ---
     rows = drop_rows_without_ids(add_db_ids(rows, db_tables))
-    fresh = as_text(finalize(rows.assign(created_at=run_time, updated_at=run_time)))
+    fresh = as_text(finalize(rows))
     log.info("ris_view_data of this run — %s rows × %s cols", f"{len(fresh):,}", fresh.shape[1])
 
     # --- 5. Into the saved ris_view_data -> ris_view_data.csv ---
-    stamp = fresh["updated_at"].iloc[0] if len(fresh) else str(run_time)  # as written in the CSV
     base, _ = load_latest(cfg.KPI_OUTPUT_ROOT, cfg.RIS_VIEW_DATA_NAME)
     if mode == INSERT:
         out = insert_surveys(base, fresh, ["upc", "phase", "cycle", "defect_detected_on"], cfg.RIS_VIEW_DATA_NAME)
     else:
         out = fresh if base is None else update_rows(base, fresh, RIS_VIEW_KEY, RIS_VIEW_UPDATE,
-                                                     cfg.RIS_VIEW_DATA_NAME, touch=("updated_at", stamp))
-    out = refresh_defect_type_ids(out, db_tables, touch=("updated_at", stamp))   # ids of every saved row
+                                                     cfg.RIS_VIEW_DATA_NAME)
+    out = refresh_defect_type_ids(out, db_tables)   # ids of every saved row
     save_run(out, cfg.KPI_OUTPUT_ROOT, cfg.RIS_VIEW_DATA_NAME)
     return out

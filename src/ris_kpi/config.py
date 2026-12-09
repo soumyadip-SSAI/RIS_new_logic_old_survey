@@ -87,7 +87,7 @@ else:
     raise ValueError(f"RIS_KPI_STORAGE must be 's3' or 'local', not {STORAGE!r}")
 # Where the pipeline steps read and write their tables (common/storage.py: <root>/<table>.csv). `ris-kpi run` points
 # them at an empty temporary folder per survey and copies the result to the survey's folder in GOLD_OUTPUT_DIR
-# (common/surveys.py); `ris-kpi sync-db-ids` points them at the survey's folder itself.
+# (common/surveys.py).
 SILVER_STATUS_ROOT = INTERMEDIATE_ROOT = KPI_OUTPUT_ROOT = GOLD_OUTPUT_DIR
 
 
@@ -118,8 +118,8 @@ OLD_DROP_SETTING = (os.getenv("DROP_ROWS_WITHOUT_IDS") or "").strip()
 OLD_SURVEY_ID_FALLBACK = (os.getenv("SURVEY_ID_FALLBACK") or "").strip()
 # Surveys without a 'Survey Final Approved' row in wfm_survey_schedule. Set in .env.
 #   True  = `ris-kpi run` keeps their rows with an empty survey_id (upc_id / survey_source_id still required); the
-#           push writes it as NULL (the DB column is a uuid with a foreign key to wfm_survey_schedule: no dummy id).
-#           sync-db-ids matches an empty survey_id with the DB's NULL, so a later push updates those rows
+#           push writes it as NULL (the DB column is a uuid with a foreign key to wfm_survey_schedule: no dummy id)
+#           and matches an empty survey_id with the DB's NULL, so a later push updates those rows
 #   False = rows without survey_id are dropped
 KEEP_ROWS_WITHOUT_SURVEY_ID = env_bool("KEEP_ROWS_WITHOUT_SURVEY_ID", False)
 # Set at run time from the settings above (list of {"Zone", "Phase", "Cycle", "UPC"}); None = not resolved yet
@@ -224,8 +224,8 @@ class RisTrends:
     # DB tables: master_upc_project (UPC filter + upc_id), master_survey_system / wfm_survey_schedule (DB id columns)
     DB_TABLES_DIR = DB_TABLES_DIR
     # Rows with an empty DB id: KEEP_ROWS_WITHOUT_<ID> (.env, common/id_rules.py)
-    # True = every survey of the run's silver scope is calculated again and replaces its saved rows (id / created_at
-    # kept, updated_at = this run), so a re-run survey gets fresh values. False = only surveys not saved yet (append).
+    # True = every survey of the run's silver scope is calculated again and replaces its saved rows, so a re-run
+    # survey gets fresh values. False = only surveys not saved yet (append).
     # From .env RIS_TRENDS_REFRESH_SURVEYS
     REFRESH_SURVEYS = env_bool("RIS_TRENDS_REFRESH_SURVEYS", True)
 

@@ -8,7 +8,7 @@ compared with the surveys in <RisView.KPI_OUTPUT_ROOT>/ris_view_data.csv:
       a) INSERT for the new surveys only, each step reading the saved table and saving it:
          1. silver status 'Open' (no DB lookup)   -> rows added to the silver status tables
          2. intermediate_10m_data of the new surveys -> rows added
-         3. ris_view_data of the new surveys      -> rows added (created_at = updated_at = this run)
+         3. ris_view_data of the new surveys      -> rows added
       b) then UPDATE for all surveys (as scenario 2; the newest saved tables are now the ones just written)
   Scenario 2 — every silver survey is already in ris_view_data:
       UPDATE for all surveys:
@@ -78,8 +78,7 @@ def run_ris_view(steps=None, run_time=None):
     """Full RIS view (scenario 1 or 2); returns the scenario number.
 
     steps: run only these steps, in UPDATE mode for all surveys (no scenario check; like running one step alone).
-    run_time: one time for the whole run — created_at of inserted rows, updated_at of changed rows
-    (so rows inserted in 1a and updated in 1b keep created_at = updated_at)."""
+    run_time: time of the run, passed to every step (no timestamp column is written)."""
     run_time = run_time or datetime.now()
     start = time.time()
     if steps:
