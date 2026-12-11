@@ -89,6 +89,21 @@ def read_upc_list(path):
     return scopes
 
 
+def no_pothole_scopes(path=None):
+    """Surveys allowed to have no master_pothole file (config.NO_POTHOLE_FILE: upc, phase, cycle, zone, every cell
+    filled). A missing or header-only file = none."""
+    path = Path(path or config.NO_POTHOLE_FILE)
+    if not path.is_file():
+        return []
+    if pd.read_csv(path, dtype=str, encoding="utf-8-sig", keep_default_na=False).empty:
+        return []
+    scopes = read_upc_list(path)
+    partial = [describe(s) for s in scopes if not all(s.values())]
+    if partial:
+        raise ValueError(f"{path.name}: every row needs upc, phase, cycle and zone: {', '.join(partial)}")
+    return scopes
+
+
 def run_scopes():
     """The run scope: config.SILVER_SCOPE when already set (command line / earlier call), else from
     config.CONSIDER_UPC_LIST / config.UPC_LIST_FILE (then stored in config.SILVER_SCOPE)."""
@@ -211,6 +226,15 @@ def load_silver(root, name, columns=None, keep_upcs=(), scope=None):
     if not files and name in config.OPTIONAL_SILVER_TABLES:
         log.warning("No %s in any survey of the run (new-format surveys have none): read as an empty table", name)
         return pd.DataFrame(columns=list(columns or EMPTY_TABLE_COLUMNS), dtype="string")
+    if name == config.POTHOLE_TABLE and missing_scopes:
+        listed = no_pothole_scopes()
+        allowed = [one for one in missing_scopes if one in listed]
+        for one in allowed:
+            log.warning("No %s for %s — listed in %s: read as no rows (ris_view_data Pothole rows = 0)",
+                        name, describe(one), Path(config.NO_POTHOLE_FILE).name)
+        missing_scopes = [one for one in missing_scopes if one not in listed]
+        if not files and not missing_scopes:
+            return pd.DataFrame(columns=list(columns or EMPTY_TABLE_COLUMNS), dtype="string")
     if not files:
         raise FileNotFoundError(f"No {name}.csv / .parquet / .xlsx under {root} in "
                                 + ", ".join(describe(one) for one in missing_scopes))

@@ -145,6 +145,11 @@ RAVELLING_TABLE = "master_ravelling"
 # Silver tables a run may lack completely: new-format surveys (deliverables D1-D4) have no ravelling, so with only
 # such surveys in the run there is no master_ravelling file at all. Read as an empty table (logged), not an error.
 OPTIONAL_SILVER_TABLES = [RAVELLING_TABLE]
+# Surveys allowed to have no master_pothole file (columns upc, phase, cycle, zone; every cell filled; relative to the
+# repository root or absolute; a missing / header-only file = none). For a listed survey without the file,
+# master_pothole is read as no rows and its ris_view_data Pothole rows get total_defects_ca / affected_length_ca_m /
+# _km = 0 (RisView.ZERO_WHEN_NO_SILVER_ROWS). Any other survey without the file still stops with an error.
+NO_POTHOLE_FILE = ROOT_DIR / (os.getenv("NO_POTHOLE_FILE") or "no_pothole_surveys.csv").strip()
 # Rows used for the CA values ('As per CA'); 10m rows with this threshold_name only are dropped ('As per IRC')
 CA_THRESHOLD_NAME = "As per CA"
 IRC_ONLY_THRESHOLD = "As per IRC"
@@ -194,6 +199,10 @@ class RisView:
 
     # --- ris_view_data ---
     # Rows with an empty DB id: KEEP_ROWS_WITHOUT_<ID> (.env, common/id_rules.py)
+    # Defect types of a survey listed in NO_POTHOLE_FILE that has no silver rows: their rows are still written (one
+    # per pavement group of the survey's Cracking rows, open and close) with total_defects_ca / affected_length_ca_m /
+    # _km = 0. Total sums the other defect types (ris_view/view_table.py).
+    ZERO_WHEN_NO_SILVER_ROWS = ["Pothole"]
 
     # --- Output (file names without .csv) ---
     # <root>/<name>.csv (common/storage.py); the roots are set per survey (common/surveys.py)

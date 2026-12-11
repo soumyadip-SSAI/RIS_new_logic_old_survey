@@ -114,7 +114,23 @@ Tables used:
 **Reading the silver data:**
 - **Text values:** every column is read as text.
 - **Key columns:** upc is converted to the `/` form, phase and cycle to `2` (not `2.0`), and `detected_on` to yyyy-mm-dd. `Cement concrete` becomes `Cement Concrete`.
-- **Missing files:** a survey with no file for a table is an error (except `master_ravelling`, see above).
+- **Missing files:** a survey with no file for a table is an error (except `master_ravelling`, see above, and
+  `master_pothole` for the surveys in `no_pothole_surveys.csv`, below).
+
+### Surveys without `master_pothole` (`no_pothole_surveys.csv`)
+
+```
+upc,phase,cycle,zone
+N/05048/02002/UP,1,1,E
+N/08035/01001/UP,1,1,E
+```
+
+- **Listed survey, no `master_pothole` file:** read as no rows (warning in the log). Its `ris_view_data` still has
+  Pothole rows — one per pavement group of the survey's Cracking rows, open and close — with `total_defects_ca`,
+  `affected_length_ca_m` and `affected_length_ca_km` = 0. `Total` sums the other defect types.
+- **Any other survey without the file:** still stops with an error, so a Silver gap is never written as 0 by mistake.
+- **Listed survey that has the file:** read normally.
+- Same columns as `upc_to_run.csv`, every cell filled. Another file: `NO_POTHOLE_FILE` in `.env`.
 
 **Permissions.** AWS access comes from boto3's usual chain: the EC2 instance role, or `aws configure` locally. No credentials are stored in the repo. The role needs:
 - **`DHMS/NSV/Silver/`:** `s3:GetObject` and **`s3:ListBucket`**, to find the survey's files.

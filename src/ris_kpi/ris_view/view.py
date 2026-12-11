@@ -18,6 +18,7 @@ import logging
 
 from ris_kpi import config
 from ris_kpi.common.db_tables import load_db_tables
+from ris_kpi.common.silver import no_pothole_scopes, run_scopes
 from ris_kpi.common.storage import as_text, load_latest, save_run
 from ris_kpi.config import RisView as cfg
 from ris_kpi.ris_view.db_ids import (add_db_ids, drop_rows_without_ids, finalize, id_db_tables,
@@ -58,7 +59,12 @@ def run(mode=UPDATE, surveys=None, run_time=None):
                                        cfg.FILTER_BY_PROJECT_MASTER)["intermediate_10m_data"]
 
     # --- 3. Counts (silver status) + affected lengths (intermediate_10m_data) per defect / pavement / status ---
-    rows = build_view(tables, intermediate, project)
+    # A survey listed in config.NO_POTHOLE_FILE without pothole rows: its Pothole rows are written with 0
+    listed = no_pothole_scopes()
+    scopes = run_scopes()
+    zero = [d for d in cfg.ZERO_WHEN_NO_SILVER_ROWS
+            if tables[d].empty and listed and all(one in listed for one in scopes)]
+    rows = build_view(tables, intermediate, project, zero_defects=zero)
 
     # --- 4. DB ids ---
     rows = drop_rows_without_ids(add_db_ids(rows, db_tables))
