@@ -154,7 +154,8 @@ NO_POTHOLE_FILE = ROOT_DIR / (os.getenv("NO_POTHOLE_FILE") or "no_pothole_survey
 CA_THRESHOLD_NAME = "As per CA"
 IRC_ONLY_THRESHOLD = "As per IRC"
 # Pavement type spellings unified when the silver tables are read
-PAVEMENT_TYPE_ALIASES = {"Cement concrete": "Cement Concrete"}
+PAVEMENT_TYPE_ALIASES = {"Cement concrete": "Cement Concrete",
+                         "Ashpalt": "Asphalt"}            # silver typo (N/02008/08002/MP P2C1)
 
 
 class RisView:

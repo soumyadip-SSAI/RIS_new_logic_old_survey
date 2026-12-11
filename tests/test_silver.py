@@ -9,7 +9,7 @@ from ris_kpi.common.silver import find_silver_files, keep_scope, load_silver, re
 ALL = {"Zone": "", "Phase": "", "Cycle": "", "UPC": ""}
 
 CSV_A = "id,upc,phase,cycle,detected_on,pavement_type,extra\n1,N/1,2.0,1,2026-04-21 00:00:00,Cement concrete,x\n"
-CSV_B = "id,upc,phase,cycle,detected_on,pavement_type\n1,N_2,1,1,2024-11-10,Asphalt\n"
+CSV_B = "id,upc,phase,cycle,detected_on,pavement_type\n1,N_2,1,1,2024-11-10,Ashpalt\n"
 
 
 def test_load_silver_stacks_every_upc_folder(tmp_path):

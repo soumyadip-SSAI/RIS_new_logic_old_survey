@@ -109,5 +109,7 @@ def test_no_pothole_list(tmp_path, monkeypatch):
 
 def test_repository_list():
     scopes = no_pothole_scopes(config.ROOT_DIR / "no_pothole_surveys.csv")
-    assert {s["UPC"] for s in scopes} == {"N/05048/02002/UP", "N/08035/01001/UP"}
+    # the list grows with every batch: it reads, and its first surveys are still there
+    assert {"N/05048/02002/UP", "N/08035/01001/UP"} <= {s["UPC"] for s in scopes}
+    assert all(all(s.values()) for s in scopes)
     assert config.RisView.ZERO_WHEN_NO_SILVER_ROWS == ["Pothole"]
