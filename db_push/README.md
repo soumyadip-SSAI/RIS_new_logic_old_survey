@@ -53,7 +53,15 @@ python db_push/push_to_db.py --dry-run false     # insert / update in the DB
 python db_push/push_to_db.py --upc-list other.csv   # the surveys of another list
 python db_push/push_to_db.py --only ris_view     # one table (ris_view / ris_trends)
 python db_push/push_to_db.py --view-csv a.csv --trends-csv b.csv   # local CSVs instead of the survey folders
+python db_push/push_to_db.py --update-lane-length   # corrected master lane length (see below)
 ```
+
+**Corrected lane length (`--update-lane-length`).** `upc_lane_length_km` is a match column of `ris_view_kpi`, so after
+`lane_length_km` of a UPC is corrected in `master_upc_project`, a re-run survey's rows no longer match the rows already
+in the DB and a normal push would INSERT them a second time. With this option, `ris_view_kpi` rows are matched without
+`upc_lane_length_km` and it is UPDATED instead (the dry run lists the changed cells, old and new value). It applies to
+every survey of the list: list only the re-run surveys. `ris_trends_kpi` is not affected (its lane lengths come from the
+silver chainages, not from the master).
 
 **Log.** Everything printed also goes to `push_dry-run_<time>.log` / `push_<time>.log`, the same file in the log
 folder of every listed survey: `logs/N_01001_03002_RJ_P1_C1_A/` in the repository, copied to

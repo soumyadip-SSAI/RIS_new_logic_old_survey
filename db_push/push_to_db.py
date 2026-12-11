@@ -48,6 +48,9 @@ Usage (from the repo root, with the project venv active):
     python db_push/push_to_db.py --only ris_view      # one table only (ris_view / ris_trends)
     python db_push/push_to_db.py --upc-list other.csv  # the surveys of another CSV
     python db_push/push_to_db.py --view-csv a.csv --trends-csv b.csv   # local CSVs instead of the survey folders
+    python db_push/push_to_db.py --update-lane-length  # ris_view: match without upc_lane_length_km and UPDATE it
+                                                       # (surveys re-run after a master lane_length_km correction;
+                                                       # list only those surveys)
 
 Run log: everything printed (and an error's traceback) also goes to push[_dry-run]_<YYYY-MM-DD_HHMMSS>.log in the log
 folder of every survey of the list, logs/N_01001_03002_RJ_P1_C1_A/ in the repository root (LOG_DIR in .env), copied to
@@ -107,6 +110,7 @@ TABLES = {
                    "lane_length_rutting_ca"],
     },
 }
+LANE_LENGTH = "upc_lane_length_km"         # --update-lane-length: updated instead of matched (ris_view)
 TOUCHED = "updated_at"                     # set to now() on every updated row
 KEY = "id"                                 # only shown in the report (the DB row's id); never pushed
 PAGE_SIZE = 1000                           # rows per SQL statement
@@ -118,6 +122,20 @@ SAMPLE_ROWS = 5                            # rows / changes printed per table
 INT_TYPES = {"smallint", "integer", "bigint"}
 
 log = logging.getLogger("push_to_db")
+
+
+def table_settings(update_lane_length=False):
+    """TABLES; update_lane_length: ris_view rows are matched WITHOUT upc_lane_length_km, which becomes an update
+    column. For surveys already in the DB whose master_upc_project lane_length_km was corrected afterwards: their rows
+    are updated to the new lane length instead of inserted again (matching on the old value would find no row).
+    Applies to every survey of the list, so list only those surveys. ris_trends does not use the master lane length."""
+    if not update_lane_length:
+        return TABLES
+    tables = {name: dict(cfg) for name, cfg in TABLES.items()}
+    view = tables["ris_view"]
+    view["match"] = [c for c in view["match"] if c != LANE_LENGTH]
+    view["update"] = view["update"] + [LANE_LENGTH]
+    return tables
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -569,6 +587,9 @@ def parse_args():
     p.add_argument("--upc-list", help="surveys of this CSV (upc, phase, cycle, zone) instead of UPC_LIST_FILE")
     p.add_argument("--view-csv", help="local ris_view_data.csv instead of the survey folders")
     p.add_argument("--trends-csv", help="local ris_trends_data.csv instead of the survey folders")
+    p.add_argument("--update-lane-length", action="store_true",
+                   help="ris_view: match without upc_lane_length_km and update it (surveys whose master lane length "
+                        "was corrected after their push; list only those surveys)")
     return p.parse_args()
 
 
@@ -576,6 +597,8 @@ def main(args=None):
     args = args or parse_args()
     dry_run = DRY_RUN if args.dry_run is None else args.dry_run == "true"
     sources = {"ris_view": args.view_csv, "ris_trends": args.trends_csv}
+    update_lane_length = getattr(args, "update_lane_length", False)
+    tables = table_settings(update_lane_length)
     load_env()
     gold = gold_dir()
     surveys = survey_list(args)
@@ -584,10 +607,13 @@ def main(args=None):
     print(f"{'DRY RUN - nothing is written to the DB' if dry_run else 'LIVE RUN - the DB will be changed'}\n"
           f"DB: {settings['user']}@{settings['host']}:{settings['port']}/{settings['dbname']} schema {schema}\n"
           f"Surveys ({len(surveys)}) under {gold}:\n" + "\n".join(f"   {describe(s)}" for s in surveys))
+    if update_lane_length:
+        print(f"--update-lane-length: ris_view rows matched without {LANE_LENGTH}, which is UPDATED on the matched "
+              "rows (every survey listed above)")
 
     # --- the CSVs, before the DB is touched ---
     data, missing = {}, []
-    for name, cfg in TABLES.items():
+    for name, cfg in tables.items():
         if args.only and name not in args.only:
             continue
         if sources[name]:
@@ -606,7 +632,7 @@ def main(args=None):
     try:
         with conn.cursor() as cur:
             plans = []
-            for name, cfg in TABLES.items():
+            for name, cfg in tables.items():
                 if name not in data:
                     continue
                 plan = plan_table(cur, name, cfg, schema, *data[name])

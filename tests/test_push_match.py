@@ -120,6 +120,26 @@ def test_duplicates_in_csv_or_db_stop_the_push(conn, capsys):
         assert not plan["ok"] and "match more than one DB row" in capsys.readouterr().out
 
 
+def test_corrected_lane_length_updates_instead_of_inserting(conn):
+    push = push_module()
+    rows = csv_rows().iloc[:3].assign(upc_lane_length_km="50")         # master lane length corrected 42 -> 50
+    with conn.cursor() as cur:
+        plan = push.plan_table(cur, "ris_view", push.TABLES["ris_view"], "public", "test", rows)
+        assert len(plan["inserts"]) == 3                                # without the option: duplicates
+        cfg = push.table_settings(update_lane_length=True)["ris_view"]
+        plan = push.plan_table(cur, "ris_view", cfg, "public", "test", rows)
+        assert plan["ok"] and len(plan["inserts"]) == 0 and len(plan["updates"]) == 3
+        assert set(plan["changes"].loc[plan["changes"]["column"] == "upc_lane_length_km", "db_value"]) == {"42"}
+        conn.rollback()
+        assert push.write_table(cur, plan) == (3, 0)
+        conn.commit()
+        cur.execute("SELECT count(*), min(upc_lane_length_km), max(upc_lane_length_km) FROM ris_view_kpi")
+        assert cur.fetchone() == (3, 50, 50)
+        again = push.plan_table(cur, "ris_view", push.TABLES["ris_view"], "public", "test", rows)
+        assert len(again["inserts"]) == 0 and again["same"] == 3       # a normal push now matches
+    assert push.table_settings() is push.TABLES and "upc_lane_length_km" in push.TABLES["ris_view"]["match"]
+
+
 def test_trends_lists():
     push = push_module()
     trends = push.TABLES["ris_trends"]
