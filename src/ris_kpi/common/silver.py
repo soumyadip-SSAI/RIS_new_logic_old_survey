@@ -95,6 +95,21 @@ def no_pothole_scopes(path=None):
     return listed_scopes(path or config.NO_POTHOLE_FILE)
 
 
+def no_cracking_scopes(path=None):
+    """Surveys allowed to have no cracking files (config.NO_CRACKING_FILE, same rules as no_pothole_scopes)."""
+    return listed_scopes(path or config.NO_CRACKING_FILE)
+
+
+def missing_allowed(name):
+    """(surveys allowed to lack table `name`, list file, defect type) or None: master_pothole -> NO_POTHOLE_FILE,
+    master_cracking_as_per_ca / master_cracking_10m -> NO_CRACKING_FILE."""
+    if name == config.POTHOLE_TABLE:
+        return no_pothole_scopes(), config.NO_POTHOLE_FILE, "Pothole"
+    if name in config.CRACKING_TABLES.values():
+        return no_cracking_scopes(), config.NO_CRACKING_FILE, "Cracking"
+    return None
+
+
 def empty_pavement_scopes(path=None):
     """Surveys whose empty pavement_type is kept for ris_trends (config.EMPTY_PAVEMENT_FILE, same rules)."""
     return listed_scopes(path or config.EMPTY_PAVEMENT_FILE)
@@ -236,12 +251,13 @@ def load_silver(root, name, columns=None, keep_upcs=(), scope=None):
     if not files and name in config.OPTIONAL_SILVER_TABLES:
         log.warning("No %s in any survey of the run (new-format surveys have none): read as an empty table", name)
         return pd.DataFrame(columns=list(columns or EMPTY_TABLE_COLUMNS), dtype="string")
-    if name == config.POTHOLE_TABLE and missing_scopes:
-        listed = no_pothole_scopes()
+    allowance = missing_allowed(name) if missing_scopes else None
+    if allowance:
+        listed, list_file, defect = allowance
         allowed = [one for one in missing_scopes if one in listed]
         for one in allowed:
-            log.warning("No %s for %s — listed in %s: read as no rows (ris_view_data Pothole rows = 0)",
-                        name, describe(one), Path(config.NO_POTHOLE_FILE).name)
+            log.warning("No %s for %s — listed in %s: read as no rows (ris_view_data %s rows = 0)",
+                        name, describe(one), Path(list_file).name, defect)
         missing_scopes = [one for one in missing_scopes if one not in listed]
         if not files and not missing_scopes:
             return pd.DataFrame(columns=list(columns or EMPTY_TABLE_COLUMNS), dtype="string")

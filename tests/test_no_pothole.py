@@ -112,4 +112,4 @@ def test_repository_list():
     # the list grows with every batch: it reads, and its first surveys are still there
     assert {"N/05048/02002/UP", "N/08035/01001/UP"} <= {s["UPC"] for s in scopes}
     assert all(all(s.values()) for s in scopes)
-    assert config.RisView.ZERO_WHEN_NO_SILVER_ROWS == ["Pothole"]
+    assert config.RisView.ZERO_WHEN_NO_SILVER_ROWS == ["Pothole", "Cracking"]

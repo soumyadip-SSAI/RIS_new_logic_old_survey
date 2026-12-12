@@ -132,6 +132,20 @@ N/08035/01001/UP,1,1,E
 - **Listed survey that has the file:** read normally.
 - Same columns as `upc_to_run.csv`, every cell filled. Another file: `NO_POTHOLE_FILE` in `.env`.
 
+### Surveys without cracking files (`no_cracking_surveys.csv`)
+
+```
+upc,phase,cycle,zone
+N/09011/01001/RJ,2,1,B
+```
+
+- **Listed survey, no `master_cracking_as_per_ca` / `master_cracking_10m`:** read as no rows (warning in the log).
+  `intermediate_10m_data` has no cracking flags (`cracking_final_flag` = 0). `ris_view_data` still has Cracking rows,
+  one per pavement group of the survey's Pothole rows (Asphalt when it has none), open and close, with
+  `total_defects_ca`, `affected_length_ca_m` and `affected_length_ca_km` = 0.
+- **Any other survey without the files:** still stops with an error. Same columns and rules as
+  `no_pothole_surveys.csv`. Another file: `NO_CRACKING_FILE` in `.env`.
+
 ### Surveys with an empty `pavement_type` (`empty_pavement_surveys.csv`)
 
 `ris_trends` keeps only roughness / rutting rows with `pavement_type` Asphalt, Cement Concrete or Hybrid; a survey

@@ -15,9 +15,11 @@ affected_length_ca_km = affected_length_ca_m / 1000
 Pavement group: Cracking / Pothole split into 'Cement Concrete' and 'Asphalt' (any other pavement_type, e.g. Hybrid or
 empty -> 'Asphalt'); other defect types and Total: empty. Every grain gets an open and a close row (0 when missing).
 
-zero_defects (RisView.ZERO_WHEN_NO_SILVER_ROWS, only for a survey listed in config.NO_POTHOLE_FILE whose silver has
-no rows of that defect type): its rows are still written, one per pavement group of the survey's Cracking rows, open
-and close, with total_defects_ca / affected_length_ca_m / affected_length_ca_km = 0. Total sums the other defect types.
+zero_defects (RisView.ZERO_WHEN_NO_SILVER_ROWS, only for a survey listed in config.NO_POTHOLE_FILE (Pothole) /
+NO_CRACKING_FILE (Cracking) whose silver has no rows of that defect type): its rows are still written, one per pavement
+group of the survey's other point defect (Cracking for Pothole, Pothole for Cracking; Asphalt when that has no rows
+either), open and close, with total_defects_ca / affected_length_ca_m / affected_length_ca_km = 0. Total sums the
+other defect types.
 """
 import logging
 
@@ -93,10 +95,20 @@ def _with_statuses(grains):
     return grains.drop_duplicates().merge(pd.DataFrame({"status": STATUSES}), how="cross")
 
 
-def no_row_grains(grains, defect, like="Cracking"):
-    """Grains of a defect type without silver rows: the survey's pavement groups of `like` (Cracking, the same
-    Cement Concrete / Asphalt split), relabelled."""
-    return grains[grains["defect_type"] == like].assign(defect_type=defect)
+OTHER_POINT_DEFECT = {"Pothole": "Cracking", "Cracking": "Pothole"}
+
+
+def no_row_grains(grains, defect, like=None):
+    """Grains of a defect type without silver rows: the survey's pavement groups of `like` (default: the other point
+    defect, the same Cement Concrete / Asphalt split), relabelled; a survey without `like` rows gets one Asphalt
+    grain."""
+    like = like or OTHER_POINT_DEFECT.get(defect, "Cracking")
+    out = grains[grains["defect_type"] == like].assign(defect_type=defect)
+    surveys = grains[SURVEY].drop_duplicates()
+    have = out[SURVEY].drop_duplicates().assign(_have=True)
+    rest = surveys.merge(have, on=SURVEY, how="left")
+    rest = rest[rest["_have"].isna()].drop(columns="_have").assign(defect_type=defect, **{PAVEMENT: ASPHALT})
+    return pd.concat([out[GRAIN], rest[GRAIN]], ignore_index=True)
 
 
 def build_view(count_tables, intermediate_10m, upc_lengths, zero_defects=()):
@@ -108,7 +120,7 @@ def build_view(count_tables, intermediate_10m, upc_lengths, zero_defects=()):
     zero_defects = list(zero_defects)
     if zero_defects:
         grains = pd.concat([grains] + [no_row_grains(grains, d) for d in zero_defects], ignore_index=True)
-        log.warning("%s: no silver rows in the survey (listed in no_pothole_surveys.csv) — rows written with "
+        log.warning("%s: no silver rows in the survey (listed in no_pothole / no_cracking_surveys.csv) — rows written with "
                     "total_defects_ca / affected_length_ca_m / affected_length_ca_km = 0", ", ".join(zero_defects))
 
     # defect rows: every grain x open / close, counts and lengths (0 when missing)

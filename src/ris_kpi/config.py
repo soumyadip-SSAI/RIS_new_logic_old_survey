@@ -150,6 +150,10 @@ OPTIONAL_SILVER_TABLES = [RAVELLING_TABLE]
 # master_pothole is read as no rows and its ris_view_data Pothole rows get total_defects_ca / affected_length_ca_m /
 # _km = 0 (RisView.ZERO_WHEN_NO_SILVER_ROWS). Any other survey without the file still stops with an error.
 NO_POTHOLE_FILE = ROOT_DIR / (os.getenv("NO_POTHOLE_FILE") or "no_pothole_surveys.csv").strip()
+# Surveys allowed to have no cracking files (master_cracking_as_per_ca / master_cracking_10m; same columns / rules as
+# NO_POTHOLE_FILE): read as no rows, their ris_view_data Cracking rows get 0 and intermediate_10m_data has no cracking
+# flags. Any other survey without the files still stops with an error.
+NO_CRACKING_FILE = ROOT_DIR / (os.getenv("NO_CRACKING_FILE") or "no_cracking_surveys.csv").strip()
 # Surveys whose silver pavement_type is empty (same columns / rules as NO_POTHOLE_FILE): their roughness / rutting
 # rows with an empty pavement_type are kept for ris_trends (pavement_type stays empty, NULL in the DB) instead of being
 # dropped. Every other survey still needs a pavement_type in RisTrends.KEEP_PAVEMENT_TYPES.
@@ -204,10 +208,11 @@ class RisView:
 
     # --- ris_view_data ---
     # Rows with an empty DB id: KEEP_ROWS_WITHOUT_<ID> (.env, common/id_rules.py)
-    # Defect types of a survey listed in NO_POTHOLE_FILE that has no silver rows: their rows are still written (one
-    # per pavement group of the survey's Cracking rows, open and close) with total_defects_ca / affected_length_ca_m /
+    # Defect types of a survey listed in NO_POTHOLE_FILE (Pothole) / NO_CRACKING_FILE (Cracking) that has no silver
+    # rows: their rows are still written (one per pavement group of the survey's other point defect — Cracking for
+    # Pothole, Pothole for Cracking — else Asphalt; open and close) with total_defects_ca / affected_length_ca_m /
     # _km = 0. Total sums the other defect types (ris_view/view_table.py).
-    ZERO_WHEN_NO_SILVER_ROWS = ["Pothole"]
+    ZERO_WHEN_NO_SILVER_ROWS = ["Pothole", "Cracking"]
 
     # --- Output (file names without .csv) ---
     # <root>/<name>.csv (common/storage.py); the roots are set per survey (common/surveys.py)
