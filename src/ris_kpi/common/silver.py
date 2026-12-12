@@ -92,7 +92,17 @@ def read_upc_list(path):
 def no_pothole_scopes(path=None):
     """Surveys allowed to have no master_pothole file (config.NO_POTHOLE_FILE: upc, phase, cycle, zone, every cell
     filled). A missing or header-only file = none."""
-    path = Path(path or config.NO_POTHOLE_FILE)
+    return listed_scopes(path or config.NO_POTHOLE_FILE)
+
+
+def empty_pavement_scopes(path=None):
+    """Surveys whose empty pavement_type is kept for ris_trends (config.EMPTY_PAVEMENT_FILE, same rules)."""
+    return listed_scopes(path or config.EMPTY_PAVEMENT_FILE)
+
+
+def listed_scopes(path):
+    """Surveys of a list file (upc, phase, cycle, zone, every cell filled). A missing or header-only file = none."""
+    path = Path(path)
     if not path.is_file():
         return []
     if pd.read_csv(path, dtype=str, encoding="utf-8-sig", keep_default_na=False).empty:

@@ -150,6 +150,10 @@ OPTIONAL_SILVER_TABLES = [RAVELLING_TABLE]
 # master_pothole is read as no rows and its ris_view_data Pothole rows get total_defects_ca / affected_length_ca_m /
 # _km = 0 (RisView.ZERO_WHEN_NO_SILVER_ROWS). Any other survey without the file still stops with an error.
 NO_POTHOLE_FILE = ROOT_DIR / (os.getenv("NO_POTHOLE_FILE") or "no_pothole_surveys.csv").strip()
+# Surveys whose silver pavement_type is empty (same columns / rules as NO_POTHOLE_FILE): their roughness / rutting
+# rows with an empty pavement_type are kept for ris_trends (pavement_type stays empty, NULL in the DB) instead of being
+# dropped. Every other survey still needs a pavement_type in RisTrends.KEEP_PAVEMENT_TYPES.
+EMPTY_PAVEMENT_FILE = ROOT_DIR / (os.getenv("EMPTY_PAVEMENT_FILE") or "empty_pavement_surveys.csv").strip()
 # Rows used for the CA values ('As per CA'); 10m rows with this threshold_name only are dropped ('As per IRC')
 CA_THRESHOLD_NAME = "As per CA"
 IRC_ONLY_THRESHOLD = "As per IRC"

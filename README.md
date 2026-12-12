@@ -132,6 +132,22 @@ N/08035/01001/UP,1,1,E
 - **Listed survey that has the file:** read normally.
 - Same columns as `upc_to_run.csv`, every cell filled. Another file: `NO_POTHOLE_FILE` in `.env`.
 
+### Surveys with an empty `pavement_type` (`empty_pavement_surveys.csv`)
+
+`ris_trends` keeps only roughness / rutting rows with `pavement_type` Asphalt, Cement Concrete or Hybrid; a survey
+whose silver `pavement_type` is empty would get no `ris_trends_data` rows.
+
+```
+upc,phase,cycle,zone
+N/02017/03001/RJ,1,1,B
+N/02004/15001/AP,1,2,D
+```
+
+- **Listed survey:** its rows with an empty `pavement_type` are kept (warning in the log) and its `ris_trends_data`
+  rows are built as usual, with `pavement_type` empty (NULL in the DB). The push matches NULL to NULL.
+- **Any other survey:** rows with an empty `pavement_type` are still dropped.
+- Same columns and rules as `no_pothole_surveys.csv`. Another file: `EMPTY_PAVEMENT_FILE` in `.env`.
+
 **Permissions.** AWS access comes from boto3's usual chain: the EC2 instance role, or `aws configure` locally. No credentials are stored in the repo. The role needs:
 - **`DHMS/NSV/Silver/`:** `s3:GetObject` and **`s3:ListBucket`**, to find the survey's files.
 - **`DHMS/NSV/Gold/Processed_surveys/`:** `s3:GetObject`, `s3:PutObject` (output files, logs).
